@@ -88,19 +88,36 @@
 
     /* 1. 滚动揭示：JS 失败时内容始终可见 */
     if (!reduce && 'IntersectionObserver' in window) {
+      /* 注意：threshold 必须为 0。阈值按"元素自身面积比例"计算，
+         长文章的 section 高度远超视口，任何正阈值都可能永远达不到，导致整页白屏。 */
       const io = new IntersectionObserver((entries) => {
         for (const e of entries) {
           if (!e.isIntersecting) continue;
           e.target.classList.add('in');
           io.unobserve(e.target);
         }
-      }, { rootMargin: '0px 0px -8% 0px', threshold: .08 });
+      }, { rootMargin: '0px 0px -40px 0px' });
 
-      document.querySelectorAll('.content section, .list li, .tag-card').forEach((el, i) => {
+      const els = [...document.querySelectorAll('.content section, .list li, .tag-card')];
+      els.forEach((el, i) => {
         el.style.setProperty('--i', i % 8);
         el.dataset.reveal = '';
         io.observe(el);
       });
+
+      /* 兜底：已在视口内却未被揭示的元素直接显示，杜绝任何 IO 边界情况造成白屏 */
+      const revealInView = () => {
+        for (const el of els) {
+          if (el.classList.contains('in')) continue;
+          const r = el.getBoundingClientRect();
+          if (r.top < innerHeight && r.bottom > 0) {
+            el.classList.add('in');
+            io.unobserve(el);
+          }
+        }
+      };
+      addEventListener('load', () => setTimeout(revealInView, 400), { once: true });
+      addEventListener('scroll', revealInView, { passive: true });
     }
 
     /* 2. 代码块一键复制 */
