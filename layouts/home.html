@@ -1,31 +1,63 @@
-<!doctype html>
-<html lang="en">
-  {{ partial "head.html" . }}
-<body>
-  <a class="skip-link" href="#main">Skip to main</a>
-  <main id="main home-main">
-    <div class="content">
-      {{ partial "header.html" . }}
-      <section>
-        {{ .Content }}
-        <!-- {{- with .Site.Params.social }}
-        <div id="home-social">
-          {{ partialCached "social-icons.html" . }}
-        </div>
-        {{ end }} -->
-        {{ if gt (len ( where .Site.RegularPages "Section" "posts" )) 0 }}
-      </section>
-      <h1>Latest Post</h1>
-      <section>
-        {{ range (first .Site.Params.items (where .Site.RegularPages "Section" "posts" ).ByDate.Reverse) }}
-          <p>
-            <time class="g time" datetime="{{ dateFormat "2006-01-02" .Date }}">{{ dateFormat "2006-01-02" .Date }}</time>&nbsp;
-            <a href="{{ .Permalink }}">{{ .Title }}</a>
-          <p>
-        {{ end }}
-      </section>
-      {{ end }}
-    </div>
-  </main>
-</body>
-</html>
+{{ define "main" }}
+{{- /* 首页版式重组：把 _index.md 的渲染结果按 ContactMe / AboutMe 两个标题切成三块，
+       再给"事实行"和"亮点卡片"套上语义容器。文字内容一字不改；
+       若日后标题被改导致切分失败，自动退回单栏渲染，不会丢内容。 */ -}}
+{{- $c := .Content -}}
+{{- $hero := $c -}}
+{{- $contact := "" -}}
+{{- $about := "" -}}
+{{- $parts := split $c `<h2 id="contactme">` -}}
+{{- if eq (len $parts) 2 -}}
+  {{- $hero = index $parts 0 -}}
+  {{- $p2 := split (index $parts 1) `<h2 id="aboutme">` -}}
+  {{- if eq (len $p2) 2 -}}
+    {{- $contact = printf `<h2 id="contactme">%s` (index $p2 0) -}}
+    {{- $about = printf `<h2 id="aboutme">%s` (index $p2 1) -}}
+  {{- end -}}
+{{- end -}}
+
+{{- if and $contact $about -}}
+  {{- /* 联系方式：每条拆成"标签 / 链接"两段，便于左标签右链接对齐 */ -}}
+  {{- $contact = replaceRE `(?s)<li>(.*?)<a` `<li><span class="k">${1}</span><span class="v"><a` $contact -}}
+  {{- $contact = replaceRE `</li>` `</span></li>` $contact -}}
+
+  {{- /* 第一个 h3 之前是事实行，之后是亮点 */ -}}
+  {{- $ap := split $about "<h3" -}}
+  {{- $facts := index $ap 0 -}}
+  {{- $rest := "" -}}
+  {{- if ge (len $ap) 2 -}}
+    {{- $rest = printf "<h3%s" (delimit (after 1 $ap) "<h3") -}}
+  {{- end -}}
+
+  {{- /* 事实行：把"名:"包成 <b>，冒号保留在 <b> 内，文本完全不变 */ -}}
+  {{- $facts = replaceRE `(?s)(<h2 id="aboutme">.*?</h2>)(.*)` `${1}<div class="facts">${2}</div>` $facts -}}
+  {{- $facts = replaceRE `<p>([^<:：]{1,8})([:：])` `<p><b>${1}${2}</b>` $facts -}}
+
+  {{- /* 亮点：每个 h3 + 紧随的 p 组成一段 */ -}}
+  {{- $rest = replaceRE `(?s)<h3(.*?)</h3>(\s*<p>.*?</p>)` `<article class="feature"><h3${1}</h3>${2}</article>` $rest -}}
+  {{- $rest = replaceRE `(?s)(<article class="feature">.*</article>)` `<div class="features">${1}</div>` $rest -}}
+  {{- $about = printf "%s%s" $facts $rest -}}
+
+  <section class="hero">{{ $hero | safeHTML }}</section>
+  <div class="home-cols">
+    <section class="contact">{{ $contact | safeHTML }}</section>
+    <section class="about">{{ $about | safeHTML }}</section>
+  </div>
+{{- else -}}
+  <section class="intro">{{ .Content }}</section>
+{{- end -}}
+
+{{ if gt (len (where .Site.RegularPages "Section" "posts")) 0 }}
+<section class="latest">
+  <h1 class="section-title">Latest Post</h1>
+  <ul class="list">
+    {{ range (first .Site.Params.items (where .Site.RegularPages "Section" "posts").ByDate.Reverse) }}
+    <li>
+      <a class="link" href="{{ .Permalink }}" title="{{ .Title }}">{{ .Title }}</a>
+      <time class="time" datetime="{{ dateFormat "2006-01-02" .Date }}">{{ dateFormat "2006-01-02" .Date }}</time>
+    </li>
+    {{ end }}
+  </ul>
+</section>
+{{ end }}
+{{ end }}

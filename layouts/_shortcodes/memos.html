@@ -1,23 +1,29 @@
-<div class="post">
-    <div class="post-content">
-        <!-- <div id="memos"></div> -->
-        <div id="memo-list"></div>
-    </div>
-</div>
-<script>
-    document.addEventListener("DOMContentLoaded", () => {
-        const bbUrl = "https://foo.run/memos-proxy/";
-        fetch(bbUrl)
-            .then((res) => res.json())
-            .then((resdata) => {
-                document.querySelector("#memo-list").innerHTML = `<div class="memos-sswrap"><div class="memos-sslist">${resdata.memos
-                    .map((o) => {
-                        const dTime = new Date(o.createTime).toLocaleString();
-                        return `<pre><p>${o.content}</p><div><time class="g time" datetime="${dTime}">${dTime}</time> ∙ ${o.tags
-                            .map((tag) => `<a href="//memos.foo.run/${o.name}">${tag}</a>`)
-                            .join("")}</div></pre>`;
-                    })
-                    .join("")}</div></div>`;
-            });
-    });
+<div id="memo-list"></div>
+<script type="module">
+  const box = document.querySelector('#memo-list');
+  try {
+    const { memos = [] } = await (await fetch('https://foo.run/memos-proxy/')).json();
+    box.replaceChildren(...memos.map((o) => {
+      const card = document.createElement('article');
+      card.className = 'memo';
+      const p = document.createElement('p');
+      p.textContent = o.content;
+      const meta = document.createElement('div');
+      meta.className = 'memo-meta';
+      const t = document.createElement('time');
+      t.className = 'time';
+      t.dateTime = o.createTime;
+      t.textContent = new Date(o.createTime).toLocaleString('zh-CN');
+      meta.append(t, ...(o.tags || []).map((tag) => {
+        const a = document.createElement('a');
+        a.href = `//memos.foo.run/${o.name}`;
+        a.textContent = `#${tag}`;
+        return a;
+      }));
+      card.append(p, meta);
+      return card;
+    }));
+  } catch {
+    box.innerHTML = '<p class="memos-empty">暂时没取到 memos，稍后再来看看吧。</p>';
+  }
 </script>

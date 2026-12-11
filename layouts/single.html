@@ -1,36 +1,18 @@
-<!doctype html>
-<html lang="en">
-  {{ partial "head.html" . }}
-<body>
-  <a class="skip-link" href="#main">Skip to main</a>
-  <main id="main single-main">
-  <div class="content">
-    {{ partial "header.html" . }}
-    <section>
-      <h1 class="post">{{ .Title }}</h1>
-      {{ .Content }}
-      {{ if ne .Section "pages" }}
-      <div class="post-date">
-        <span class="g time">{{.Date.Format "2006-01-02"}} </span> &#8729;
-          {{ $taxonomy := "tags" }}
-          {{ with .Param $taxonomy }}
-            {{ range $index, $tag := . }}
-              {{ with $.Site.GetPage (printf "/%s/%s" $taxonomy $tag) -}}
-              <a href="{{ .Permalink }}">{{ $tag }}</a>
-              {{- end -}}
-            {{- end -}}
-          {{ end }}
-      </div>
-      {{ end }}
-    </section>
-    {{ if eq .Section "posts" }}
-    {{ if eq .Site.Params.comments.enabled true }}
-    <div id="comments">
-      {{ partial "comments.html" $ }}
-    </div>
-    {{ end }}
+{{ define "main" }}
+<section>
+  <h1 class="post">{{ .Title }}</h1>
+  {{ .Content }}
+  {{ if ne .Section "pages" }}
+  <div class="post-date">
+    <time class="time" datetime="{{ .Date.Format "2006-01-02" }}">{{ .Date.Format "2006-01-02" }}</time>
+    <span aria-hidden="true">·</span>
+    {{ range $tag := .Params.tags }}
+      {{ with $.Site.GetPage (printf "/tags/%s" $tag) }}<a href="{{ .Permalink }}">{{ $tag }}</a>{{ end }}
     {{ end }}
   </div>
-</main>
-</body>
-</html>
+  {{ end }}
+</section>
+{{ if and (eq .Section "posts") .Site.Params.comments.enabled }}
+<div id="comments">{{ partial "comments.html" $ }}</div>
+{{ end }}
+{{ end }}

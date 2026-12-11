@@ -1,14 +1,6 @@
-<!doctype html>
-<html lang="en">
-  {{ partial "head.html" . }}
-<body>
-  <a class="skip-link" href="#main">Skip to main</a>
-<main id="main 404-main">
-  <div class="content">
-    {{ partial "header.html" . }}
-    <p>The page you requested doesn't exist.</p>
-  </div>
-</main>
-</body>
-</html>
-
+{{ define "main" }}
+<section>
+  <p>The page you requested doesn't exist.</p>
+  <p><a href="{{ .Site.BaseURL }}">回到首页</a></p>
+</section>
+{{ end }}

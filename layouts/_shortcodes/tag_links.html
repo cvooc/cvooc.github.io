@@ -1,12 +1,11 @@
 {{ $tag := .Get "tag" }}
 {{ range $name, $taxonomy := .Site.Taxonomies.tags }}
   {{ if eq $name $tag }}
-    <ul reversed class="list">
-      {{ range $index, $page := $taxonomy.Pages }}
+    <ul class="list">
+      {{ range $page := $taxonomy.Pages }}
       <li>
-        <a class="link" href="{{ .Permalink }}" title="{{ .Title }}">{{ .Title }}
-        </a>
-        <time class="g time" datetime="{{ dateFormat "2006-01-02" .Date }}">{{ dateFormat "2006-01-02" .Date }}</time>
+        <a class="link" href="{{ .Permalink }}" title="{{ .Title }}">{{ .Title }}</a>
+        <time class="time" datetime="{{ dateFormat "2006-01-02" .Date }}">{{ dateFormat "2006-01-02" .Date }}</time>
       </li>
       {{ end }}
     </ul>
