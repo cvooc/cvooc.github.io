@@ -12,8 +12,10 @@
   if (motion.matches || !HAS_HIGHLIGHT || typeof IntersectionObserver !== "function") return;
 
   const POOL_SIZE = 20;
+  // A body worker owns at most one Highlight slot while its task is painting.
   const SLOT_COUNT = POOL_SIZE;
   const FONT_WAIT = 1000;
+  const HEADING_START = 18;
   const CANCEL = Symbol("cancel");
 
   const PALETTE = [
@@ -24,9 +26,12 @@
   const ICONS = {
     arrow: '<path d="M9 1.6 15.2 14.7 9.7 11.8 6.1 16.4Z" fill="var(--c)" stroke="#17171a" stroke-width="1.15" stroke-linejoin="round"/>',
     ibeam: '<path d="M5 2.5h8M9 2.5v13M5 15.5h8" fill="none" stroke="var(--c)" stroke-width="1.7" stroke-linecap="round"/>',
-    measure: '<path d="M4 14 14 4M4 14h4M4 14v-4M14 4h-4M14 4v4" fill="none" stroke="var(--c)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>'
+    measure: '<path d="M4 14 14 4M4 14h4M4 14v-4M14 4h-4M14 4v4" fill="none" stroke="var(--c)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>',
+    cross: '<path d="M9 2v14M2 9h14" fill="none" stroke="var(--c)" stroke-width="1.7" stroke-linecap="round"/>',
+    ew: '<path d="M2 9h14M2 9l3-3M2 9l3 3M16 9l-3-3M16 9l-3 3" fill="none" stroke="var(--c)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>',
+    ns: '<path d="M9 2v14M9 2l-3 3M9 2l3 3M9 16l-3-3M9 16l3-3" fill="none" stroke="var(--c)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>'
   };
-  const TOOL = { arrow: [9, 2.4], ibeam: [9, 9], measure: [9, 9] };
+  const TOOL = { arrow: [9, 2.4], ibeam: [9, 9], measure: [9, 9], cross: [9, 9], ew: [9, 9], ns: [9, 9] };
   const HIGHLIGHT_RULE = Array.from({ length: SLOT_COUNT }, (_, i) => "::highlight(cv-rv-t" + i + ")").join(",") + " { color: transparent; }";
 
   const CSS_TEXT = [
@@ -34,11 +39,12 @@
     "  html.cv-rv-live:not(.cv-rv-ready) main > * { visibility: hidden !important; }",
     "  html.cv-rv-live .cv-rv-wait,",
     "  html.cv-rv-live .cv-rv-pending { visibility: hidden !important; }",
+    "  html.cv-rv-live .cv-rv-surface-pending { background-color: transparent !important; background-image: none !important; border-color: transparent !important; box-shadow: none !important; }",
     "}",
     HIGHLIGHT_RULE,
     ".cv-rv-layer { position: fixed; inset: 0; z-index: 80; overflow: hidden; overflow: clip; pointer-events: none; user-select: none; -webkit-user-select: none; }",
     ".cv-rv-plane { position: absolute; left: 0; top: 0; width: 0; height: 0; will-change: transform; }",
-    ".cv-rv-hand, .cv-rv-box, .cv-rv-dim, .cv-rv-caret { position: absolute; left: 0; top: 0; }",
+    ".cv-rv-hand, .cv-rv-box, .cv-rv-dim, .cv-rv-caret, .cv-rv-rule, .cv-rv-card, .cv-rv-guide, .cv-rv-nav-pill, .cv-rv-chrome-text { position: absolute; left: 0; top: 0; }",
     ".cv-rv-hand { z-index: 2; width: 18px; height: 18px; will-change: transform; }",
     ".cv-rv-hand svg { display: block; width: 18px; height: 18px; overflow: visible; filter: drop-shadow(0 2px 2px rgb(0 0 0 / .28)); }",
     ".cv-rv-tag { position: absolute; left: 15px; top: 12px; padding: 2px 5px; border-radius: 4px; background: var(--c); color: #fff; font: 600 9px/1.2 ui-monospace, Consolas, monospace; letter-spacing: .02em; white-space: nowrap; opacity: 0; will-change: opacity; }",
@@ -47,7 +53,16 @@
     ".cv-rv-box > i:nth-child(1) { left: -4px; top: -4px; } .cv-rv-box > i:nth-child(2) { right: -4px; top: -4px; }",
     ".cv-rv-box > i:nth-child(3) { left: -4px; bottom: -4px; } .cv-rv-box > i:nth-child(4) { right: -4px; bottom: -4px; }",
     ".cv-rv-dim { left: 50%; top: calc(100% + 6px); transform: translateX(-50%); display: block; padding: 2px 6px; border-radius: 4px; background: var(--c); color: #fff; font: 600 10px/1.2 ui-monospace, Consolas, monospace; white-space: nowrap; }",
-    ".cv-rv-caret { z-index: 1; width: 2px; border-radius: 2px; background: var(--c); will-change: transform; }"
+    ".cv-rv-caret { z-index: 1; width: 2px; border-radius: 2px; background: var(--c); will-change: transform; }",
+    ".cv-rv-rule { z-index: 0; height: 2px; border-radius: 2px; background: var(--accent, #e56b31); will-change: width; }",
+    ".cv-rv-card { z-index: 0; box-sizing: border-box; will-change: transform, width, height, opacity; }",
+    ".cv-rv-nav-pill { z-index: 0; box-sizing: border-box; will-change: width, height; }",
+    ".cv-rv-chrome-text { z-index: 1; display: block; margin: 0; padding: 0; white-space: pre; }",
+    ".cv-rv-guide { z-index: 0; background: #f24822; opacity: 0; will-change: transform, opacity; }",
+    ".cv-rv-guide-v { width: 1px; height: 20000px; }",
+    ".cv-rv-guide-h { width: 20000px; height: 1px; }",
+    ".cv-rv-guide-v::before { content: ''; position: absolute; left: -3px; top: 0; width: 7px; height: 1px; background: #f24822; box-shadow: 0 8px 0 #f24822, 0 16px 0 #f24822; }",
+    ".cv-rv-guide-h::before { content: ''; position: absolute; left: 0; top: -3px; width: 1px; height: 7px; background: #f24822; box-shadow: 8px 0 0 #f24822, 16px 0 0 #f24822; }"
   ].join("\n");
 
   const style = doc.createElement("style");
@@ -59,11 +74,13 @@
   let stopped = false, initialized = false, running = false;
   let rafId = 0, prevNow = 0, clock = 0;
   let layer = null, overlay = null, io = null, fontTimer = 0, resizeTimer = 0, serial = 0, lastWidth = innerWidth;
+  let chrome = null, guideState = null, surfaces = [];
   let units = [], candidates = [], queue = [], swarm = null;
   const timers = new Set(), tweens = new Set(), actors = new Set(), tokens = new Set();
   const slots = new Array(SLOT_COUNT).fill(false);
   const unitByEl = new WeakMap();
   const candidateByEl = new WeakMap();
+  const surfaceByEl = new WeakMap();
 
   const linear = p => p;
   const easeOut = p => 1 - Math.pow(1 - p, 3);
@@ -389,6 +406,61 @@
     return range.getBoundingClientRect();
   }
 
+  function isDisplayHeading(el) {
+    if (!el.matches("h1,h2") || el.closest("ul,ol,table,blockquote")) return false;
+    const cs = getComputedStyle(el);
+    return parseFloat(cs.fontSize) >= 34 && cs.display !== "inline" && cs.display !== "inline-flex";
+  }
+
+  // All special paint routines work in document coordinates. The overlay plane
+  // is translated by scroll, so a drag and later scrolling cannot pull the
+  // frame away from the glyphs it belongs to.
+  function docRect(r) {
+    return { left: r.left + scrollX, top: r.top + scrollY, right: r.right + scrollX, bottom: r.bottom + scrollY, width: r.width, height: r.height };
+  }
+
+  function glyphRect(task) {
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const u of task.units) {
+      const r = rectOfUnit(u);
+      if (!r.width && !r.height) continue;
+      left = Math.min(left, r.left); top = Math.min(top, r.top);
+      right = Math.max(right, r.right); bottom = Math.max(bottom, r.bottom);
+    }
+    if (!isFinite(left)) return docRect(task.el.getBoundingClientRect());
+    return docRect({ left, top, right, bottom, width: right - left, height: bottom - top });
+  }
+
+  function putBox(parts, r, visible) {
+    parts.box.style.transform = "translate3d(" + r.left + "px," + r.top + "px,0)";
+    parts.box.style.width = Math.max(0, r.width) + "px";
+    parts.box.style.height = Math.max(0, r.height) + "px";
+    if (visible !== false) parts.dim.textContent = Math.round(r.width) + " × " + Math.round(r.height);
+  }
+
+  function makeDocBox(task, r) {
+    const box = taskNode(task, "cv-rv-box");
+    box.innerHTML = '<i></i><i></i><i></i><i></i><b class="cv-rv-dim"></b>';
+    const parts = { box, dim: box.lastChild };
+    if (r.top + r.height > scrollY + innerHeight - 40) { parts.dim.style.top = "auto"; parts.dim.style.bottom = "calc(100% + 6px)"; }
+    putBox(parts, r);
+    return parts;
+  }
+
+  function restoreTaskStyle(task) {
+    if (!task.styleDirty) return;
+    if (task.origStyle == null) task.el.removeAttribute("style");
+    else task.el.setAttribute("style", task.origStyle);
+    task.styleDirty = false;
+  }
+
+  function saveTaskStyle(task) {
+    if (task.styleDirty || task.styleSaved) return;
+    task.origStyle = task.el.getAttribute("style");
+    task.styleSaved = true;
+    task.styleDirty = true;
+  }
+
   function revealUnit(unit) {
     if (!unit || unit.revealed) return;
     unit.revealed = true;
@@ -411,12 +483,14 @@
     task.nodes.clear();
     for (const animation of task.animations) { try { animation.cancel(); } catch (_) {} }
     task.animations.clear();
+    restoreTaskStyle(task);
     task.el.classList.remove("cv-rv-pending");
     revealUnit(task.unit);
     task.state = "done";
     if (task.unit) {
       task.unit.remaining--;
       if (task.unit.remaining <= 0) task.unit.el.classList.remove("cv-rv-unit", "cv-rv-wait");
+      refreshGuides();
     }
     dropOverlay();
   }
@@ -470,6 +544,7 @@
 
   async function paintTask(token, actor, task) {
     guard(token);
+    if (task.role === "heading") return paintHeading(token, actor, task);
     const el = task.el;
     const first = task.kind === "text" ? rectOfUnit(task.units[0]) : null;
     const er = el.getBoundingClientRect();
@@ -511,6 +586,458 @@
       guard(token);
       await tween(.16, p => { parts.box.style.opacity = String(1 - p); }, token);
     }
+  }
+
+  function chromeTextNode() {
+    const node = doc.createElement("div");
+    node.className = "cv-rv-chrome-text";
+    return node;
+  }
+
+  function unionRects(rects) {
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const r of rects) {
+      if (r.width < 1 || r.height < 1) continue;
+      left = Math.min(left, r.left); top = Math.min(top, r.top);
+      right = Math.max(right, r.right); bottom = Math.max(bottom, r.bottom);
+    }
+    return isFinite(left) ? { left, top, right, bottom, width: right - left, height: bottom - top } : null;
+  }
+
+  function rememberChromeStyle(ch, el) {
+    if (!ch.restores.has(el)) ch.restores.set(el, el.getAttribute("style"));
+  }
+
+  function restoreChromeElement(ch, el) {
+    if (!ch.restores.has(el)) return;
+    const original = ch.restores.get(el);
+    if (original == null) el.removeAttribute("style");
+    else el.setAttribute("style", original);
+    ch.restores.delete(el);
+  }
+
+  function cleanupChrome(ch) {
+    if (!ch) return;
+    for (const [el, original] of ch.restores) {
+      if (original == null) el.removeAttribute("style"); else el.setAttribute("style", original);
+    }
+    ch.restores.clear();
+    for (const n of ch.nodes) n.remove();
+    ch.nodes.clear();
+    cancelToken(ch.token);
+    for (const a of [...ch.actors]) removeActor(a);
+    if (chrome === ch) chrome = null;
+  }
+
+  async function drawChromeFrame(ch, actor) {
+    const token = ch.token;
+    guard(token);
+    const hr = docRect(ch.header.getBoundingClientRect());
+    const inner = doc.querySelector(".header-inner") || ch.header;
+    const ir = docRect(inner.getBoundingClientRect());
+    const rule = doc.createElement("div");
+    rule.className = "cv-rv-rule";
+    rule.style.background = "color-mix(in srgb, var(--ink, #2b2722) 26%, transparent)";
+    rule.style.height = "1.5px"; rule.style.borderRadius = "0";
+    rule.style.transform = "translate3d(" + ir.left + "px," + (hr.top + hr.height - 1.5) + "px,0)";
+    rule.style.width = "0px";
+    overlayNode(rule); ch.nodes.add(rule);
+    await moveActor(token, actor, ir.left, hr.top + hr.height - 1.5, .22);
+    guard(token);
+    actor.press = 1; drawActor(actor); actor.press = 0;
+    await tween(.48, p => {
+      const w = ir.width * p;
+      rule.style.width = w + "px";
+      actor.x = ir.left + w; actor.y = hr.top + hr.height - 1.5; drawActor(actor);
+    }, token, easeInOut);
+    guard(token);
+    await sleep(.06, token); guard(token);
+    for (const pill of ch.pills) {
+      const r = pill.rect;
+      const ghost = doc.createElement("div");
+      ghost.className = "cv-rv-nav-pill";
+      ghost.style.width = "0px"; ghost.style.height = r.height + "px";
+      ghost.style.transform = "translate3d(" + r.left + "px," + r.top + "px,0)";
+      ghost.style.borderRadius = pill.radius; ghost.style.background = pill.background;
+      overlayNode(ghost); ch.nodes.add(ghost);
+      await moveActor(token, actor, r.left, r.top, .2); guard(token);
+      setTool(actor, "cross"); actor.press = 1; drawActor(actor);
+      await tween(.44, p => {
+        const w = r.width * p, h = r.height * p;
+        ghost.style.width = w + "px"; ghost.style.height = h + "px";
+        actor.x = r.left + w; actor.y = r.top + h; drawActor(actor);
+      }, token, easeInOut);
+      guard(token);
+      await sleep(.09, token); guard(token);
+      ghost.remove(); ch.nodes.delete(ghost);
+      restoreChromeElement(ch, pill.anchor);
+      setTool(actor, "arrow");
+    }
+    if (ch.pills.length) await sleep(.08, token);
+  }
+
+  async function typeChromeLabel(ch, actor, label) {
+    const token = ch.token;
+    guard(token);
+    await moveActor(token, actor, label.rect.left - 12, label.rect.top + label.rect.height * .55, .3);
+    guard(token);
+    setTool(actor, "ibeam"); actor.press = 1; drawActor(actor);
+    const node = chromeTextNode();
+    Object.assign(node.style, {
+      transform: "translate3d(" + label.rect.left + "px," + label.rect.top + "px,0)",
+      color: label.cs.color, fontFamily: label.cs.fontFamily, fontSize: label.cs.fontSize,
+      fontWeight: label.cs.fontWeight, fontStyle: label.cs.fontStyle, letterSpacing: label.cs.letterSpacing,
+      lineHeight: label.rect.height + "px"
+    });
+    overlayNode(node); ch.nodes.add(node);
+    const chars = Array.from(label.text); let shown = -1;
+    const duration = clamp(.5 + chars.length * .055, .62, 1.45);
+    await tween(duration, p => {
+      const count = Math.min(chars.length, Math.max(1, Math.ceil(p * chars.length)));
+      if (count === shown) return;
+      shown = count; node.textContent = chars.slice(0, count).join("");
+      const t = node.firstChild; let rr = label.rect;
+      if (t) {
+        const range = doc.createRange(); range.setStart(t, 0); range.setEnd(t, count);
+        const b = range.getBoundingClientRect();
+        if (b.width || b.height) rr = { left: b.left + scrollX, top: b.top + scrollY, width: b.width, height: b.height };
+      }
+      actor.x = rr.left + rr.width + 1; actor.y = rr.top + rr.height * .55; drawActor(actor);
+    }, token);
+    guard(token);
+    await sleep(.07, token); guard(token);
+    node.remove(); ch.nodes.delete(node);
+    for (const el of label.els) restoreChromeElement(ch, el);
+    actor.press = 0; drawActor(actor);
+  }
+
+  async function runChrome(ch) {
+    const token = ch.token;
+    try {
+      await sleep(.05, token); guard(token);
+      const frame = createActor(ch, ...edgeStart(ch.header.getBoundingClientRect().left + 80, ch.header.getBoundingClientRect().top + 30), "arrow");
+      await Promise.all([drawChromeFrame(ch, frame), ...ch.labels.map((label, i) => {
+        const r = label.rect; const p = edgeStart(r.left + r.width * .5, r.top + r.height * .5);
+        const a = createActor(ch, p[0], p[1], "arrow");
+        return typeChromeLabel(ch, a, label);
+      })]);
+      guard(token);
+      await leaveAsync(frame);
+      const typers = [...ch.actors].filter(a => a !== frame);
+      for (const a of typers) leaveAsync(a);
+      await sleep(.42, token);
+    } catch (error) {
+      if (error !== CANCEL && !stopped) console.warn("[cvooc-reveal]", error);
+    } finally {
+      cleanupChrome(ch);
+    }
+  }
+
+  function beginChrome() {
+    if (stopped || chrome) return;
+    const header = doc.querySelector("header.site-header") || doc.querySelector("header");
+    if (!header || !isLaidOut(header)) return;
+    const ch = { token: makeToken(), actors: new Set(), nodes: new Set(), restores: new Map(), header, labels: [], pills: [] };
+    const brand = header.querySelector(".brand");
+    if (brand && isLaidOut(brand)) {
+      const b = brand.querySelector("b");
+      const blink = brand.querySelector(".animate-blink");
+      if (b && isLaidOut(b)) {
+        const parts = [b, blink].filter(el => el && isLaidOut(el));
+        const r = unionRects(parts.map(el => el.getBoundingClientRect()));
+        if (r) ch.labels.push({ els: parts, text: parts.map(el => el.textContent).join(""), rect: docRect(r), cs: getComputedStyle(b) });
+      }
+    }
+    for (const link of header.querySelectorAll(".nav-menu a")) {
+      const span = link.querySelector("span") || link;
+      if (!isLaidOut(link) || !isLaidOut(span)) continue;
+      const r = span.getBoundingClientRect();
+      if (r.width < 1) continue;
+      const text = span.textContent.trim();
+      if (text) ch.labels.push({ els: [span], text, rect: docRect(r), cs: getComputedStyle(span) });
+    }
+    for (const anchor of header.querySelectorAll(".nav-menu li.active > a")) {
+      const r = anchor.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) continue;
+      const cs = getComputedStyle(anchor);
+      if (isTransparentColor(cs.backgroundColor)) continue;
+      ch.pills.push({ anchor, rect: docRect(r), radius: cs.borderTopLeftRadius, background: cs.backgroundColor });
+    }
+    chrome = ch;
+    for (const label of ch.labels) for (const el of label.els) { rememberChromeStyle(ch, el); el.style.visibility = "hidden"; }
+    for (const pill of ch.pills) { rememberChromeStyle(ch, pill.anchor); pill.anchor.style.backgroundColor = "transparent"; }
+    runChrome(ch);
+  }
+
+  function isTransparentColor(value) {
+    if (!value || value === "transparent") return true;
+    return /,\s*0(?:\.0+)?\s*\)\s*$/.test(value) || /\/\s*(?:0(?:\.0+)?|0?\.0+)\s*\)\s*$/.test(value);
+  }
+
+  function collectSurfaces(root) {
+    const candidatesForSurface = [];
+    for (const el of root.querySelectorAll("div,article,aside,ul,ol,li,dl,blockquote")) {
+      if (unitByEl.has(el) || el.closest(SKIP_SELECTOR)) continue;
+      const cs = getComputedStyle(el);
+      if (!(parseFloat(cs.borderTopLeftRadius) >= 8)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 140 || r.height < 56) continue;
+      if (isTransparentColor(cs.backgroundColor) && cs.backgroundImage === "none" && cs.boxShadow === "none") continue;
+      const kids = candidates.filter(t => el.contains(t.el) && t.el !== el);
+      if (!kids.length) continue;
+      const skin = {
+        backgroundColor: cs.backgroundColor, borderTopWidth: cs.borderTopWidth,
+        borderTopColor: cs.borderTopColor, borderTopLeftRadius: cs.borderTopLeftRadius, boxShadow: cs.boxShadow
+      };
+      candidatesForSurface.push({ el, r, skin, tasks: kids, actors: new Set(), started: false, done: false, ghost: null, token: null });
+    }
+    return candidatesForSurface;
+  }
+
+  function startSurfaces(root) {
+    surfaces = collectSurfaces(root);
+    for (const task of candidates) {
+      let nearest = null;
+      for (const s of surfaces) if (s.el.contains(task.el) && (!nearest || nearest.el.contains(s.el))) nearest = s;
+      task.blocker = nearest || null;
+    }
+    for (const s of surfaces) {
+      if (!s.tasks.some(t => t.blocker === s)) continue;
+      s.el.classList.add("cv-rv-surface-pending");
+      surfaceByEl.set(s.el, s);
+    }
+    surfaces = surfaces.filter(s => s.tasks.some(t => t.blocker === s));
+  }
+
+  async function drawSurface(surface) {
+    const token = makeToken(); surface.token = token; const owner = surface;
+    const r = docRect(surface.el.getBoundingClientRect());
+    const cs = surface.skin;
+    const ghost = doc.createElement("div"); surface.ghost = ghost; ghost.className = "cv-rv-card";
+    ghost.style.setProperty("--c", "#1686e8"); ghost.style.transform = "translate3d(" + r.left + "px," + r.top + "px,0)";
+    ghost.style.width = "0px"; ghost.style.height = "0px";
+    ghost.style.background = "rgba(13,153,255,.07)"; ghost.style.border = "1.4px solid #1686e8"; ghost.style.borderRadius = "2px";
+    ghost.innerHTML = '<b class="cv-rv-dim">0 × 0</b>';
+    overlayNode(ghost);
+    try {
+      const actor = createActor(owner, ...edgeStart(r.left, r.top), "cross");
+      await moveActor(token, actor, r.left, r.top, .28); guard(token);
+      actor.press = 1; drawActor(actor);
+      const dur = clamp(.36 + Math.sqrt(r.width * r.height) * .0015, .44, .72);
+      await tween(dur, p => {
+        const w = r.width * p, h = r.height * p;
+        ghost.style.width = w + "px"; ghost.style.height = h + "px";
+        ghost.firstChild.textContent = Math.round(w) + " × " + Math.round(h);
+        actor.x = r.left + w; actor.y = r.top + h; drawActor(actor);
+      }, token, easeInOut);
+      guard(token);
+      await sleep(.2, token); guard(token);
+      setTool(actor, "arrow");
+      ghost.style.transition = "background-color .22s ease, border-color .22s ease, border-width .22s ease, border-radius .22s ease, box-shadow .22s ease";
+      ghost.style.backgroundColor = cs.backgroundColor;
+      ghost.style.borderWidth = cs.borderTopWidth; ghost.style.borderColor = cs.borderTopColor;
+      ghost.style.borderRadius = cs.borderTopLeftRadius; ghost.style.boxShadow = cs.boxShadow;
+      await sleep(.25, token); guard(token);
+      surface.el.classList.remove("cv-rv-surface-pending");
+      surface.done = true;
+      releaseSurface(surface);
+      await tween(.22, p => { ghost.style.opacity = String(1 - p); }, token);
+      guard(token);
+      await leaveAsync(actor);
+    } catch (error) {
+      if (error !== CANCEL && !stopped) console.warn("[cvooc-reveal]", error);
+    } finally {
+      if (surface.ghost) { surface.ghost.remove(); surface.ghost = null; }
+      surface.el.classList.remove("cv-rv-surface-pending");
+      cancelToken(token);
+      if (!surface.done) { surface.done = true; if (!stopped) releaseSurface(surface); }
+      for (const a of [...owner.actors]) removeActor(a);
+    }
+  }
+
+  function ensureSurface(surface) {
+    if (stopped || surface.started || surface.done) return;
+    surface.started = true;
+    drawSurface(surface);
+  }
+
+  function releaseSurface(surface) {
+    if (stopped) return;
+    let added = false;
+    for (const task of surface.tasks) {
+      if (task.blocker !== surface || task.state !== "held") continue;
+      task.state = "queued"; queue.push(task); added = true;
+    }
+    if (added) ensureSwarm();
+  }
+
+  async function paintHeading(token, actor, task) {
+    const el = task.el;
+    guard(token);
+    const origRect = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    const finalSize = parseFloat(cs.fontSize), parsedLH = parseFloat(cs.lineHeight);
+    const finalLH = isFinite(parsedLH) ? parsedLH : origRect.height;
+    const slot = acquireSlot();
+    if (slot < 0) { revealUnit(task.unit); el.classList.remove("cv-rv-pending"); return; }
+    task.slot = slot; task.name = "cv-rv-t" + slot;
+    CSS.highlights.set(task.name, new Highlight(...rangesFor(task.pieces, 0)));
+    saveTaskStyle(task);
+    const draftSize = Math.min(HEADING_START, finalSize); const draftLH = draftSize * 1.25;
+    el.style.fontSize = draftSize + "px"; el.style.lineHeight = draftLH + "px"; el.style.minHeight = origRect.height + "px";
+    revealUnit(task.unit); el.classList.remove("cv-rv-pending");
+    const draft = glyphRect(task);
+    await moveActor(token, actor, draft.left, draft.top, .26); guard(token);
+    setTool(actor, "cross"); actor.press = 1; drawActor(actor);
+    const parts = makeDocBox(task, { left: draft.left, top: draft.top, width: 0, height: 0, right: draft.left, bottom: draft.top });
+    await tween(.28, p => {
+      const w = draft.width * p, h = draft.height * p;
+      putBox(parts, { left: draft.left, top: draft.top, width: w, height: h });
+      actor.x = draft.left + w; actor.y = draft.top + h; drawActor(actor);
+    }, token, easeInOut);
+    guard(token); putBox(parts, draft);
+    setTool(actor, "ibeam"); actor.press = 1; drawActor(actor);
+    const caret = taskNode(task, "cv-rv-caret"); caret.style.setProperty("--c", actor.color);
+    await typeTask(token, actor, task, caret); guard(token);
+    caret.remove(); applyMask(task, task.total);
+    await sleep(.12, token); guard(token);
+    setTool(actor, "measure");
+    let bounds = glyphRect(task);
+    await moveActor(token, actor, bounds.right + 1, bounds.bottom + 1, .25); guard(token);
+    actor.press = 1; drawActor(actor);
+    const place = (size, lh) => { el.style.fontSize = size + "px"; el.style.lineHeight = lh + "px"; bounds = glyphRect(task); putBox(parts, bounds); return bounds; };
+    const overSize = finalSize * 1.055, overLH = finalLH * 1.055;
+    await tween(.62, p => {
+      const size = draftSize + (overSize - draftSize) * p;
+      const lh = draftLH + (overLH - draftLH) * p;
+      const r = place(size, lh); actor.x = r.right; actor.y = r.bottom; drawActor(actor);
+    }, token, easeInOut);
+    guard(token); await sleep(.09, token); guard(token);
+    await tween(.28, p => {
+      const r = place(overSize + (finalSize - overSize) * p, overLH + (finalLH - overLH) * p);
+      actor.x = r.right; actor.y = r.bottom; drawActor(actor);
+    }, token, easeOut);
+    guard(token); await sleep(.1, token); guard(token);
+    const settled = place(finalSize, finalLH);
+    await moveActor(token, actor, settled.left + Math.min(settled.width * .32, 150), settled.top + settled.height * .55, .25); guard(token);
+    setTool(actor, "arrow"); actor.press = 1; drawActor(actor);
+    const baseX = actor.x, baseY = actor.y, offX = 32, offY = 9;
+    await tween(.3, p => {
+      el.style.transform = "translate3d(" + (offX * p) + "px," + (offY * p) + "px,0)";
+      putBox(parts, { left: settled.left + offX * p, top: settled.top + offY * p, width: settled.width, height: settled.height });
+      actor.x = baseX + offX * p; actor.y = baseY + offY * p; drawActor(actor);
+    }, token, easeOut);
+    guard(token); await sleep(.08, token); guard(token);
+    await tween(.26, p => {
+      const dx = offX * (1 - p), dy = offY * (1 - p);
+      el.style.transform = "translate3d(" + dx + "px," + dy + "px,0)";
+      putBox(parts, { left: settled.left + dx, top: settled.top + dy, width: settled.width, height: settled.height });
+      actor.x = baseX + dx; actor.y = baseY + dy; drawActor(actor);
+    }, token, easeInOut);
+    guard(token); el.style.transform = ""; putBox(parts, settled); actor.press = 0; drawActor(actor);
+    await sleep(.18, token); guard(token);
+    await tween(.18, p => { parts.box.style.opacity = String(1 - p); }, token);
+  }
+
+  function guideNode(group, horizontal) {
+    const n = doc.createElement("div");
+    n.className = "cv-rv-guide " + (horizontal ? "cv-rv-guide-h" : "cv-rv-guide-v");
+    n.style.opacity = "0"; overlayNode(n); group.nodes.add(n); return n;
+  }
+
+  function destroyGuideGroup(group) {
+    if (!group) return;
+    cancelToken(group.token);
+    for (const n of group.nodes || []) n.remove();
+    group.nodes = new Set();
+    for (const a of [...(group.actors || [])]) removeActor(a);
+  }
+
+  async function createGuideGroup(unit) {
+    if (stopped) return null;
+    const r = docRect(unit.el.getBoundingClientRect());
+    if (r.height < 2 || r.width < 2) return null;
+    const group = { unit, token: makeToken(), actors: new Set(), nodes: new Set() };
+    const left = guideNode(group, false), right = guideNode(group, false), top = guideNode(group, true);
+    for (const n of [left, right]) { n.style.height = "0px"; n.style.transform = "translate3d(" + (n === left ? r.left : r.right) + "px," + r.top + "px,0)"; }
+    top.style.transform = "translate3d(" + r.right + "px," + r.top + "px,0)"; top.style.width = "0px";
+    const draw = async (line, axis, a, x, y, ex, ey) => {
+      await moveActor(group.token, a, x, y, .28); guard(group.token);
+      a.press = 1; drawActor(a); line.style.opacity = "1";
+      const dist = Math.hypot(ex - x, ey - y);
+      const dur = clamp(.3 + Math.sqrt(dist) * .012, .34, .82);
+      await tween(dur, p => {
+        if (axis === "v") { line.style.height = (r.height * p) + "px"; a.x = x; a.y = y + r.height * p; }
+        else { const xx = x + (ex - x) * p; line.style.width = (r.width * p) + "px"; line.style.transform = "translate3d(" + xx + "px," + y + "px,0)"; a.x = xx; a.y = y; }
+        drawActor(a);
+      }, group.token, easeInOut);
+      guard(group.token);
+      await sleep(.08, group.token); guard(group.token);
+      a.press = 0; drawActor(a); leaveAsync(a);
+    };
+    const mk = (tx, ty, shape) => createActor(group, ...edgeStart(tx, ty), shape);
+    try {
+      await Promise.all([
+        draw(left, "v", mk(r.left, r.top + 80, "ns"), r.left, r.top, r.left, r.top + r.height),
+        draw(right, "v", mk(r.right, r.top + 80, "ns"), r.right, r.top, r.right, r.top + r.height),
+        draw(top, "h", mk(r.left, r.top, "ew"), r.right, r.top, r.left, r.top)
+      ]);
+      guard(group.token);
+      left.style.height = r.height + "px"; right.style.height = r.height + "px";
+      top.style.transform = "translate3d(" + r.left + "px," + r.top + "px,0)"; top.style.width = r.width + "px";
+      return group;
+    } catch (error) {
+      if (error !== CANCEL && !stopped) console.warn("[cvooc-reveal]", error);
+      destroyGuideGroup(group); return null;
+    } finally { cancelToken(group.token); }
+  }
+
+  async function fadeGuideGroup(group) {
+    if (!group) return;
+    const token = makeToken();
+    try { await tween(.24, p => { for (const n of group.nodes) n.style.opacity = String(1 - p); }, token); }
+    catch (_) {}
+    cancelToken(token); destroyGuideGroup(group);
+  }
+
+  async function pumpGuides() {
+    const gs = guideState;
+    if (!gs || gs.busy || stopped) return;
+    gs.busy = true;
+    try {
+      while (guideState === gs && !stopped) {
+        const want = gs.want || null;
+        if (gs.active && gs.active.unit !== want) {
+          const old = gs.active; gs.active = null;
+          await fadeGuideGroup(old);
+          continue;
+        }
+        if (!want || gs.active) break;
+        const group = await createGuideGroup(want);
+        if (!group) break;
+        if (stopped || guideState !== gs) { destroyGuideGroup(group); break; }
+        if (gs.want !== want) { destroyGuideGroup(group); continue; }
+        gs.active = group;
+        break;
+      }
+    } finally { gs.busy = false; }
+  }
+
+  function refreshGuides() {
+    if (stopped) return;
+    let want = null;
+    for (const task of candidates) {
+      if (!task.settled && onScreen(task.el)) { want = task.unit; break; }
+    }
+    if (!guideState) guideState = { active: null, want: null, busy: false };
+    guideState.want = want;
+    pumpGuides();
+  }
+
+  function cleanupGuides() {
+    if (!guideState) return;
+    const gs = guideState; guideState = null;
+    if (gs.active) destroyGuideGroup(gs.active);
   }
 
   function onScreen(el) {
@@ -571,10 +1098,16 @@
       const task = candidateByEl.get(entry.target);
       if (!task || task.state !== "pending" || !task.el.isConnected) continue;
       if (io) io.unobserve(entry.target);
+      if (task.blocker && !task.blocker.done) {
+        task.state = "held";
+        ensureSurface(task.blocker);
+        continue;
+      }
       task.state = "queued";
       queue.push(task);
       added = true;
     }
+    refreshGuides();
     if (added) ensureSwarm();
   }
 
@@ -585,6 +1118,7 @@
     }
     io = new IntersectionObserver(onIntersect, { rootMargin: "0px", threshold: 0 });
     for (const task of candidates) if (task.state === "pending") io.observe(task.el);
+    beginChrome();
   }
 
   function onResize() {
@@ -592,7 +1126,9 @@
     clearTimeout(resizeTimer);
     resizeTimer = setTimeout(() => {
       resizeTimer = 0;
-      if (!stopped && innerWidth !== lastWidth) { lastWidth = innerWidth; stop(); }
+      if (stopped) return;
+      if (innerWidth !== lastWidth) { lastWidth = innerWidth; stop(); }
+      else refreshGuides();
     }, 160);
   }
 
@@ -603,7 +1139,7 @@
     } else ensureLoop();
   }
 
-  function onScroll() { if (!stopped) syncPlane(); }
+  function onScroll() { if (stopped) return; syncPlane(); refreshGuides(); }
 
   function onMotion(event) { if (event.matches) stop(); }
 
@@ -638,11 +1174,13 @@
       const unit = unitEl && unitByEl.get(unitEl);
       if (!unit) continue;
       task.unit = unit; task.state = "pending"; task.slot = -1; task.nodes = new Set(); task.animations = new Set(); task.settled = false;
+      task.role = isDisplayHeading(task.el) ? "heading" : "text";
       candidateByEl.set(task.el, task);
       unit.remaining++;
       candidates.push(task);
       task.el.classList.add("cv-rv-pending");
     }
+    startSurfaces(root);
     html.classList.add("cv-rv-ready");
     lastWidth = innerWidth;
     addEventListener("resize", onResize, { passive: true });
@@ -666,10 +1204,14 @@
     fontTimer = 0; resizeTimer = 0;
     if (io) { try { io.disconnect(); } catch (_) {} io = null; }
     queue.length = 0;
+    cleanupChrome(chrome);
+    cleanupGuides();
+    for (const s of surfaces) { if (s.ghost) s.ghost.remove(); s.el.classList.remove("cv-rv-surface-pending"); }
     for (const task of candidates) if (!task.settled) settleTask(task);
     for (const token of [...tokens]) cancelToken(token);
     for (const a of [...actors]) removeActor(a);
     for (const unit of units) unit.el.classList.remove("cv-rv-unit", "cv-rv-wait");
+    surfaces = [];
     for (let i = 0; i < SLOT_COUNT; i++) { slots[i] = false; CSS.highlights.delete("cv-rv-t" + i); }
     swarm = null;
     timers.clear(); tweens.clear();
