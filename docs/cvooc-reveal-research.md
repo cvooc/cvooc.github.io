@@ -8,10 +8,10 @@
 
 复现采用行为级 clean-room 实现：不加载原站脚本、不引用任何第三方运行时代码，也不搬用无许可证的参考仓库产物。唯一运行时代码是 `assets/js/cvooc-reveal.js` 一个文件，CSS 与光标 SVG 都由它注入。它按通用 DOM 语义自动发现单位、任务和有文字的可视表面，不要求逐篇文章加类名、`data-*` 或包装元素。
 
-当前版本在并行 Reveal 基线上保留四类高保真动作：**导航重绘并逐字输入**、**标题画框→输入→连续放大→拖动归位**、**卡片先画框再打字**、**活动区块的红色范围线**。导航是独立于正文 worker 的 chrome actor；标题和卡片仍是真实 DOM 任务；范围线跟随当前可见且未完成的 unit。20 并发正文池、CSS Highlight 遮蔽、真 DOM 文字、文档坐标平面与滚动懒揭示全部保留。随后一轮按反馈补上三项：标题临时放大使文档流移动时，蓝框与 caret 每帧从实时几何同步；动画覆盖 `h1–h4` 四个级别，草稿字号按终字号自适应；文章 `pre` 代码块整块作为一个任务，只用一个框、一个光标与一条 Highlight 输入全部文本（含换行与缩进）。正常完成后临时节点、内容类、inline 样式、CSS Highlights 和范围线归零，只留下无视觉副作用的样式与 html 状态类。
+当前版本在并行 Reveal 基线上保留四类高保真动作：**导航重绘并逐字输入**、**标题画框→输入→连续放大→拖动归位**、**卡片先画框再打字**、**活动区块的红色范围线**。导航是独立于正文 worker 的 chrome actor；标题和卡片仍是真实 DOM 任务；范围线跟随当前可见且未完成的 unit。20 并发正文池、CSS Highlight 遮蔽、真 DOM 文字、文档坐标平面与滚动懒揭示全部保留。随后一轮按反馈补上三项：标题临时放大使文档流移动时，蓝框与 caret 每帧从实时几何同步；动画覆盖 `h1–h4` 四个级别，草稿字号按终字号自适应；文章 `pre` 代码块整块作为一个任务，只用一个框、一个光标与一条 Highlight 输入全部文本（含换行与缩进）。标签云中的每张 `a.tag-card` 也接入为普通文本任务：标签名与计数共享一个框、一个光标与一条逐字流，同时保持原有链接、尺寸与换行。正常完成后临时节点、内容类、inline 样式、CSS Highlights 和范围线归零，只留下无视觉副作用的样式与 html 状态类。
 
 这不是原站的逐像素克隆。对 winc.si 的公开页面观测中，导航主要是 I-beam 逐字打在真实 header 上，大标题以缩放与逐字组合；用户要求的“画导航、标题分阶段变框变形”更接近 swarm-site 打包演示里的画布编排。本实现只借用可观察的阶段和节奏，把它重新表达在真 DOM 上用可取消的 actor 实现。没有引入演示包的 canvas、React、场景描述、HUD、头像 splash、音效或指针跟随。
-其中标题在 H1–H4 全部级别的放大拖动、字体重排时覆盖层随流移动，以及 `pre` 代码块整块逐字输入，是按用户后续反馈对博客做的增量；不对原站或参考包的对应实现作额外声明。
+其中标题在 H1–H4 全部级别的放大拖动、字体重排时覆盖层随流移动、`pre` 代码块整块逐字输入，以及 `/tags/` 标签云的逐字兼容，是按用户后续反馈对博客做的增量；不对原站或参考包的对应实现作额外声明。
 
 ## 1. 参考资料：哪些是直接观察，哪些是许可约束
 
@@ -105,9 +105,9 @@ head 中同步加载 cvooc-reveal.js
 
 分字使用 `Intl.Segmenter(undefined,{granularity:"grapheme"})`，没有该 API 时退到 `Array.from()`。普通文本的 TreeWalker 遍历 `SHOW_TEXT`，跳过只含空白的节点和 `SKIP_SELECTOR` 祖先；Range 仍能覆盖标题里的链接、加粗、`<br>`、emoji 和组合字。`SKIP_SELECTOR` 包括 `pre, code, kbd, samp, script, style, noscript, textarea, select, button, [hidden], [aria-hidden="true"], .copy, #comments` 及 `[data-cv-reveal="off"]`，所以普通文本分片不会把代码 token 当成独立任务，输入框、评论和显式关闭区也保持原样。
 
-内容发现只依赖通用语义元素：
+内容发现以通用语义元素和本站已存在的标签云标记为入口：
 
-- 文本目标是 `h1,h2,h3,h4,p,li,figcaption` 中的叶子块（自身内部不再含这些块），有面积、含可分段文字才入列。没有直接文本的 `li`（例如文章列表里只有链接和日期的行）会把各非空子元素分别当任务，所以 `/posts/` 的 56 行是 56 个链接加 56 个日期，共 112 项。
+- 文本目标是 `h1,h2,h3,h4,p,li,figcaption` 以及标签云 `a.tag-card` 中的叶子块，有面积、含可分段文字才入列。没有直接文本的 `li`（例如文章列表里只有链接和日期的行）会把各非空子元素分别当任务，所以 `/posts/` 的 56 行是 56 个链接加 56 个日期，共 112 项。 `/tags/` 的 62 张标签卡各自是一个 `a.tag-card`，不是 `li`、标题或段落；把 `.tag-card` 加入 `BLOCK_SELECTOR` 后，TreeWalker 按 DOM 顺序取 `.tag-card-name` 与 `.tag-card-count` 两段文字，合成一个 `kind: "text"` 任务。每个胶囊只占一个 worker、一个框、一个 caret 与一条 Highlight；不改模板里的链接、`href`、`title`、inline `--size`、圆角、背景或点击语义。未出现这种元素时规则无作用；它不是首页的卡片表面 blocker，而是标签页的普通文本路径。
  - `pre` 是独立的高保真任务类别。`discoverTasks` 遍历 root 内可见的 `pre`（跳过 `#comments`、外层 opt-out／隐藏／交互控件，以及不应再嵌套的 `code`/`kbd`/`samp` 等祖先）；`codePieces` 取其中全部非空文本节点，包括语法高亮 token、缩进、换行与空白。每个 `pre` 只有一个 `kind: "code"` 任务、一个框、一个 caret 与一条 Highlight 名；它按字素沿同一内部流逐字推进到末尾，不按 token 拆给多个 worker，也不改写代码 DOM 或字符。复制按钮、脚本样式、表单控件与显式关闭节点被排除。
  - 文本目标中，符合叶子块、可见且含可分文字条件的 `h1,h2,h3,h4` 一律获得 display heading 角色并走下面的高保真路径，不再按 computed fontSize 或 display 类型筛选；`p`、`li`、`figcaption` 等文本任务仍走普通逐字路径。实测文章里的 H1×4、H2×6、H3×3、H4×2 均走完全部标题阶段。
 - 独立 `img` 也可是任务；已有文本任务自身或后代包含的图片不重复记账，因此 `p` 内的文章配图不会从段落中单独拆出。图片由可选 WAAPI 淡入加向外增长的蓝框呈现，没有 Highlight 与 caret。任务只归属最近的 unit；容器外或没有可见 unit 的内容不会被隐藏。
@@ -161,7 +161,7 @@ head 中同步加载 cvooc-reveal.js
 
 - **一个源 JS 文件、一个发布的 minified JS 文件**。CSS 字符串、SVG 路径与样式都在源文件里；运行时没有 npm 包、CDN、字体或 Reveal 自己的网络请求。Hugo 的 `js.Build` 用内置 esbuild 打包压缩，不会把开发依赖发给访问者。
 - 同步载入是有意的：在 head 阶段就注入防闪现规则，避免大块正文闪现后才隐藏。构建后文件名带内容指纹，标签带 SRI。
- - 本地最终生产构建实测（2026-12-16，Hugo 0.150.1+extended）：源文件 56,216 B；生成的 `cvooc-reveal.min.84df676fcf1efc798e98cee135be8b173af1356c0b4af5edaed39c4c1c2392c4.js` 为 32,281 B（gzip level 9 为 11,168 B）。CI 的 Hugo 版本或压缩器版本不同可改变字节数与哈希，应重新以构建产物为准。作为对照，参考库的 min 文件约 41,319 B，swarm-site 的演示 bundle 约 184,683 B。
+ - 本地最终生产构建实测（2026-12-16，Hugo 0.150.1+extended）：源文件 56,454 B；生成的 `cvooc-reveal.min.b98a53640a24a4377f2dffde6a9f2725159ebfcf5257c7bde136c795bdf8c8dd.js` 为 32,291 B（gzip level 9 为 11,173 B）。CI 的 Hugo 版本或压缩器版本不同可改变字节数与哈希，应重新以构建产物为准。作为对照，参考库的 min 文件约 41,319 B，swarm-site 的演示 bundle 约 184,683 B。
  - 裁掉参考库的 HUD、自定义事件总线、配置 API、复制粘贴、反向拆建等整站功能，也裁掉头像 splash、鼠标群、音效和配置面板。顶部命名的节奏常量是 `POOL_SIZE = 20`、`SLOT_COUNT = POOL_SIZE = 20`、`FONT_WAIT = 1000`、`HEADING_START = 18`、`HEADING_DRAFT_RATIO = .72`；具体 tween 时长写在相关函数内，guide 的 `#F24822` 写在它的 CSS 中。
 - 现代浏览器基线：Hugo `target: es2022`，原生 `Intl.Segmenter`、可选 WAAPI、CSS Highlight、IntersectionObserver。没有 Babel、polyfill 或框架；无 `Intl.Segmenter` 时仍能按 `Array.from` 逐码点揭示，无 Highlight 时直接呈现原文。
 
@@ -173,6 +173,7 @@ head 中同步加载 cvooc-reveal.js
 | rAF 自定义时间线 | 有 | 有 | 有；自建 timer/tween/actor token，可取消 |
 | 文本逐字揭示 | 有（内部 `rv-untyped`） | 有 | 有（自建 20 个 `cv-rv-tN`，字素级 Range） |
 | 文章代码块 | 本轮未另行观测 | 非专用路径 | 每个 `pre` 一个任务：一个框／光标／Highlight，整块含换行与缩进逐字揭示 |
+| 标签云 | 未另行观测 | 通用自动分派 | `/tags/` 每张 `a.tag-card` 为一个普通文本目标；名称与计数共用一个框／光标／Highlight 逐字揭示，原链接与样式保留 |
 | 多色光标／工具／名字 | 有 | 有 | 有；六类工具、11 色与固定短名，受池与 helper 管理 |
 | 导航 | 真实 header 上逐字输入 | 通用任务自动分派 | 独立 chrome actor：画线／active pill ghost→逐前缀输入→恢复原标签 |
 | 标题 | 逐字与 transform 缩放组合 | 通用 draw/grow/move 状态 | H1–H4：蓝框→自适应草稿字号打字→连续放大≤5.5%→拖动归位→还原 style；框／caret 跟随文档重排 |
@@ -187,7 +188,7 @@ head 中同步加载 cvooc-reveal.js
 
 ## 4. 浏览器验收
 
-最终源码通过 `./hugo.exe --minify --environment=production --destination <临时目录>` 实际构建（本地 v0.150.1+extended，191 pages、114 static files、0 errors）。用临时 HTTP 服务加载生产构建产物中带内容指纹的最终 JS，在无头 Chromium（Playwright，隔离上下文）运行；非本站请求返回 204，不参与验证。以下是修正标题重排／H1–H4／pre 输入并删除重复提前释放后的最终实测，动画带随机性，不将这些时刻当作固定帧数。主矩阵八个场景全部通过，`pageerror` 与脚本 console warning/error 均为空；另有首页滚动复验和标题／代码块定向逐帧探针通过。
+最终源码通过 `./hugo.exe --minify --environment=production --destination <临时目录>` 实际构建（本地 v0.150.1+extended，191 pages、114 static files、0 errors）。用临时 HTTP 服务加载生产构建产物中带内容指纹的最终 JS，在无头 Chromium（Playwright，隔离上下文）运行；非本站请求返回 204，不参与验证。新增标签云规则后的最终构建上，八个原场景与七个标签页场景全部通过，`pageerror` 与脚本 console warning/error 均为空。4.1–4.2 的详细时间线来自紧邻的上一版构建（标签规则不参与首页与文章路径，引擎相同）；最终构建复跑八个原场景仍全部通过，其中首页高保真样本为 971 帧、约 7638ms。动画带随机性，不将这些时刻或帧数当作固定断言值。另有首页滚动复验与标题／代码块定向逐帧探针通过。
 
 ### 4.1 首页高保真逐帧断言（1280×900）
 
@@ -233,7 +234,23 @@ head 中同步加载 cvooc-reveal.js
 
 判定可读性时直接取 `getComputedStyle(...).visibility`、文字节点与真实几何，而不是只看类名；视口外尚未轮到的 hidden 是懒揭示预期，所以分两套断言：演出中只要求“当前可见的文字没有一项被隐藏”，完成并滚动遍历全页后再要求 pending／wait／unit／actor／框／caret／highlight／guide 全归零，并单独核对标题字号、transform、导航 style、表面材质这些临时改写都已还原。最终截图也逐张核对移动端、文章、中断与 reduced-motion 页面，没有光标、蓝框或空白标题残留。
 
-### 4.4 尚未验证或不应过度声明的部分
+### 4.4 标签云与单标签页兼容（最终构建）
+
+最终构建的 `/tags/` 包含 62 张 `a.tag-card`，标签名加数字共 347 个字素。独立逐帧探针每帧按真实几何把蓝框与 caret 归到卡片，并读取 CSS Highlight 覆盖的卡内字符；它不按类名猜阶段。下表均为这一最终构建的实测，各场景的 `pageerror` 与脚本 console warning/error 为空。
+
+| 场景 | 最终轮观察到的结果 |
+| --- | --- |
+| `/tags/` 桌面 1280×900 | 62/62 张卡全部播放；每卡同一框 ID、同一 caret actor、唯一 Highlight 名贯穿，显示数从 1 单调增加到该卡 total，必先名称后计数。各卡 active 159–240 帧，首卡约 629ms、末卡约 6584ms 开始；全局抽样 1266 帧、约 7527ms。峰值 boxes／carets／Highlight 各 20、pending 62。最终名字与计数全显、临时节点与内容类全 0，保留 live/ready 与无视觉副作用样式。 |
+| `/tags/` 移动 375×812 触屏 | 62/62 张卡、347 字素，按 y=0→440→636 滚动遍历；各卡 active 161–257 帧，约 395–8777ms 开始，全局 1701 帧、约 9811ms；峰值 boxes／carets／Highlight 各 20、pending 62。终态全部可读、无横向溢出，pending／wait／unit／actor／框／caret／Highlight 全 0，只留 live/ready 与样式。 |
+| 初始 reduced-motion | 不注入样式、不增加任何 `cv-rv` 节点或类、无 Highlight、started=0；62 张卡全部立即可见。 |
+| 运行动态切 reduced-motion | 切前处于活跃揭示（7 个 Highlight、7 个框、pending 55）；切换后立即清场，62 张卡可见、临时节点与类全 0；继续滚动不再启动。 |
+| 无 CSS Highlight | 页面加载前移除 `Highlight` 与 `CSS.highlights`：零注入、62 张卡全可读、无溢出。 |
+| 宽度收缩 1280→900 | 活跃揭示中收缩视口，防抖结束后停止并清场；62 张卡全部可读，链接 anchor 的 `href`、`title`、`--size` 与原样式保留。之后继续滚动或移动鼠标均不重启。 |
+| 单标签页 `/tags/ai/` | 仍由原有 `term.html` 列表驱动，实测 started=2 且 live/ready/style 为真，原列表链接和文字正常，无错误；标签云规则没有改变该页结构。 |
+
+桌面终态复算：62 张卡仍是原先同一批节点，类名、name/count 文本、`href`、`title`、`--size`、原背景与圆角全部保持，卡片几何与加载初值各方向差小于 0.02px；全部 computed `visibility: visible`。全部 62 张卡均满足单框／单光标／单 Highlight，无重复激活，名称与计数之间没有倒序、提前出现或淡出时数量错配。7 个场景捕获的脚本错误数组均为空。这里验证的是 DOM、样式与动画行为，没有逐个用真实指针打开 62 个链接。
+
+### 4.5 尚未验证或不应过度声明的部分
 
 - 只实测了 Chromium（1280×900、900×900、375×812 触屏上下文）；没有把 Firefox、Safari、旧浏览器或真实手机 GPU 说成已验证，兼容性结论来自标准 API 与降级检查。
 - 未做低端设备帧率／内存基准；体积是可复算的字节数，并发、可读性与清理有断言，但流畅度不是跨设备保证。
@@ -248,4 +265,4 @@ head 中同步加载 cvooc-reveal.js
 | `layouts/_partials/head.html` | 用 Hugo `js.Build` 压缩、加指纹与 SRI 并同步加载；不承载 Reveal 业务逻辑 |
 | `docs/cvooc-reveal-research.md` | 本调研、最终架构、对照与验收记录 |
 
-日后要调节奏，优先改脚本顶部仍有名字的 `POOL_SIZE`（同时决定 Highlight 槽位数）、`FONT_WAIT`、`HEADING_START` 和 `HEADING_DRAFT_RATIO`；高保真 helper 的时长写在 beginChrome／paintHeading／drawSurface／guide 函数里。改标题流程要同时回归 `syncTaskLayouts()` 的每帧框／caret 重放，改代码块发现要回归 `codePieces()` 的单流与空白换行；改后应重新生产构建（更新指纹与 SRI）并重跑高保真顺序、终态清理、并发上限、重排与单光标探针和旧回归矩阵。要关闭某块动画，在其容器加 `data-cv-reveal="off"`；要全局停用只需去掉 head 中的接入和资源。正常构建后 Hugo 会自动生成新的 minified 指纹文件，无需手工维护 `public/` 或版本查询参数。
+日后要调节奏，优先改脚本顶部仍有名字的 `POOL_SIZE`（同时决定 Highlight 槽位数）、`FONT_WAIT`、`HEADING_START` 和 `HEADING_DRAFT_RATIO`；高保真 helper 的时长写在 beginChrome／paintHeading／drawSurface／guide 函数里。改标题流程要同时回归 `syncTaskLayouts()` 的每帧框／caret 重放，改代码块发现要回归 `codePieces()` 的单流与空白换行；改 `BLOCK_SELECTOR` 或标签云模板要回归每张 `.tag-card` 的单任务、名称→计数顺序、原节点／链接属性与几何保留。改后应重新生产构建（更新指纹与 SRI）并重跑高保真顺序、终态清理、并发上限、重排、单光标与标签页探针及旧回归矩阵。要关闭某块动画，在其容器加 `data-cv-reveal="off"`；要全局停用只需去掉 head 中的接入和资源。正常构建后 Hugo 会自动生成新的 minified 指纹文件，无需手工维护 `public/` 或版本查询参数。

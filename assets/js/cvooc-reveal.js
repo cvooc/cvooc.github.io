@@ -327,7 +327,10 @@
   try { if (typeof Intl !== "undefined" && Intl.Segmenter) segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" }); } catch (_) {}
 
   const SKIP_SELECTOR = "pre,code,kbd,samp,script,style,noscript,textarea,select,button,[hidden],[aria-hidden='true'],.copy,#comments,[data-cv-reveal='off']";
-  const BLOCK_SELECTOR = "h1,h2,h3,h4,p,li,figcaption";
+  // Tag clouds are direct anchors in a flex container rather than semantic
+  // list items. Each pill reveals as one task so its name and count share a
+  // box and typing stream without changing the markup or click behaviour.
+  const BLOCK_SELECTOR = "h1,h2,h3,h4,p,li,figcaption,.tag-card";
 
   function addTextPiece(node, pieces, units) {
     const text = node.nodeValue, gs = [];
