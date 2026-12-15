@@ -14,6 +14,8 @@
   <script defer src="https://umami.foo.run/random-string.js" data-website-id="d3f97d7f-260a-43cc-8270-359d32a3f7f8"></script>
   {{ $styles := resources.Get "css/styles.css" | minify | fingerprint }}
   <link rel="stylesheet" href="{{ $styles.RelPermalink }}" integrity="{{ $styles.Data.Integrity }}">
+  {{ $reveal := resources.Get "js/cvooc-reveal.js" | js.Build (dict "targetPath" "js/cvooc-reveal.min.js" "target" "es2022" "minify" true) | fingerprint }}
+  <script src="{{ $reveal.RelPermalink }}" integrity="{{ $reveal.Data.Integrity }}"></script>
 
   {{ if .IsHome -}}
   <script type="application/ld+json">
@@ -84,43 +86,8 @@
 
   <script type="module">
     /* 交互脚本：渐进增强，无第三方依赖。导航菜单走 Popover API，零 JS。 */
-    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-    /* 1. 滚动揭示：JS 失败时内容始终可见 */
-    if (!reduce && 'IntersectionObserver' in window) {
-      /* 注意：threshold 必须为 0。阈值按"元素自身面积比例"计算，
-         长文章的 section 高度远超视口，任何正阈值都可能永远达不到，导致整页白屏。 */
-      const io = new IntersectionObserver((entries) => {
-        for (const e of entries) {
-          if (!e.isIntersecting) continue;
-          e.target.classList.add('in');
-          io.unobserve(e.target);
-        }
-      }, { rootMargin: '0px 0px -40px 0px' });
-
-      const els = [...document.querySelectorAll('.content section, .list li, .tag-card')];
-      els.forEach((el, i) => {
-        el.style.setProperty('--i', i % 8);
-        el.dataset.reveal = '';
-        io.observe(el);
-      });
-
-      /* 兜底：已在视口内却未被揭示的元素直接显示，杜绝任何 IO 边界情况造成白屏 */
-      const revealInView = () => {
-        for (const el of els) {
-          if (el.classList.contains('in')) continue;
-          const r = el.getBoundingClientRect();
-          if (r.top < innerHeight && r.bottom > 0) {
-            el.classList.add('in');
-            io.unobserve(el);
-          }
-        }
-      };
-      addEventListener('load', () => setTimeout(revealInView, 400), { once: true });
-      addEventListener('scroll', revealInView, { passive: true });
-    }
-
-    /* 2. 代码块一键复制 */
+    /* 代码块一键复制 */
     const icon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15"/></svg>';
     document.querySelectorAll('pre > code').forEach((code) => {
       const pre = code.parentElement;
