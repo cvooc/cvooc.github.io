@@ -8,9 +8,10 @@
 
 复现采用行为级 clean-room 实现：不加载原站脚本、不引用任何第三方运行时代码，也不搬用无许可证的参考仓库产物。唯一运行时代码是 `assets/js/cvooc-reveal.js` 一个文件，CSS 与光标 SVG 都由它注入。它按通用 DOM 语义自动发现单位、任务和有文字的可视表面，不要求逐篇文章加类名、`data-*` 或包装元素。
 
-当前版本在最初的并行 Reveal 基线上补齐了四类高保真动作：**导航重绘并逐字输入**、**大标题先画框→输入→放大→拖动归位**、**卡片先画框再打字**、**活动区块的红色范围线**。导航是独立于正文 worker 的 chrome actor；标题和卡片仍是真实 DOM 任务；范围线跟随当前可见且未完成的 unit。20 并发正文池、CSS Highlight 遮蔽、真 DOM 文字、文档坐标平面与滚动懒揭示全部保留；正常完成后临时节点、内容类、inline 样式、CSS Highlights 和范围线归零，只留下无视觉副作用的样式与 html 状态类。
+当前版本在并行 Reveal 基线上保留四类高保真动作：**导航重绘并逐字输入**、**标题画框→输入→连续放大→拖动归位**、**卡片先画框再打字**、**活动区块的红色范围线**。导航是独立于正文 worker 的 chrome actor；标题和卡片仍是真实 DOM 任务；范围线跟随当前可见且未完成的 unit。20 并发正文池、CSS Highlight 遮蔽、真 DOM 文字、文档坐标平面与滚动懒揭示全部保留。随后一轮按反馈补上三项：标题临时放大使文档流移动时，蓝框与 caret 每帧从实时几何同步；动画覆盖 `h1–h4` 四个级别，草稿字号按终字号自适应；文章 `pre` 代码块整块作为一个任务，只用一个框、一个光标与一条 Highlight 输入全部文本（含换行与缩进）。正常完成后临时节点、内容类、inline 样式、CSS Highlights 和范围线归零，只留下无视觉副作用的样式与 html 状态类。
 
 这不是原站的逐像素克隆。对 winc.si 的公开页面观测中，导航主要是 I-beam 逐字打在真实 header 上，大标题以缩放与逐字组合；用户要求的“画导航、标题分阶段变框变形”更接近 swarm-site 打包演示里的画布编排。本实现只借用可观察的阶段和节奏，把它重新表达在真 DOM 上用可取消的 actor 实现。没有引入演示包的 canvas、React、场景描述、HUD、头像 splash、音效或指针跟随。
+其中标题在 H1–H4 全部级别的放大拖动、字体重排时覆盖层随流移动，以及 `pre` 代码块整块逐字输入，是按用户后续反馈对博客做的增量；不对原站或参考包的对应实现作额外声明。
 
 ## 1. 参考资料：哪些是直接观察，哪些是许可约束
 
@@ -102,12 +103,13 @@ head 中同步加载 cvooc-reveal.js
 
 文本揭示仍用 [CSS Custom Highlight API](https://developer.mozilla.org/en-US/docs/Web/API/CSS_Custom_Highlight_API) 给 Range 着色，不拆分或改写文本节点。脚本注入 20 条 `::highlight(cv-rv-tN) { color: transparent }`，`SLOT_COUNT = POOL_SIZE = 20`，更准确地说每个正文 worker 同时最多占一个槽；`settleTask()` 释放槽并删除同名 Highlight。`rangesFor(pieces,count)` 从第 count 个字素之后建到各文本节点末尾，`applyMask()` 只遮蔽尚未显示的后缀；显示完整后 `CSS.highlights.delete(task.name)`，不保留原站历史遗留的 `rv-untyped`。若暂无可占槽位，直接揭示该任务而不是永久藏字。
 
-分字使用 `Intl.Segmenter(undefined,{granularity:"grapheme"})`，没有该 API 时退到 `Array.from()`。TreeWalker 遍历 `SHOW_TEXT`，跳过只含空白的节点和 `SKIP_SELECTOR` 祖先；Range 仍能覆盖标题里的链接、加粗、`<br>`、emoji 和组合字。跳过遮蔽的子树包括 `pre, code, kbd, samp, script, style, noscript, textarea, select, button, hidden, aria-hidden="true", .copy, #comments` 及 `[data-cv-reveal="off"]`，因此代码块、输入框、评论和显式关闭区始终正常可读。
+分字使用 `Intl.Segmenter(undefined,{granularity:"grapheme"})`，没有该 API 时退到 `Array.from()`。普通文本的 TreeWalker 遍历 `SHOW_TEXT`，跳过只含空白的节点和 `SKIP_SELECTOR` 祖先；Range 仍能覆盖标题里的链接、加粗、`<br>`、emoji 和组合字。`SKIP_SELECTOR` 包括 `pre, code, kbd, samp, script, style, noscript, textarea, select, button, [hidden], [aria-hidden="true"], .copy, #comments` 及 `[data-cv-reveal="off"]`，所以普通文本分片不会把代码 token 当成独立任务，输入框、评论和显式关闭区也保持原样。
 
 内容发现只依赖通用语义元素：
 
 - 文本目标是 `h1,h2,h3,h4,p,li,figcaption` 中的叶子块（自身内部不再含这些块），有面积、含可分段文字才入列。没有直接文本的 `li`（例如文章列表里只有链接和日期的行）会把各非空子元素分别当任务，所以 `/posts/` 的 56 行是 56 个链接加 56 个日期，共 112 项。
-- 满足 `h1,h2`（不在 ul/ol/table/blockquote 内）、computed fontSize ≥ 34px、display 不是 inline/inline-flex 的文本任务获得 display heading 角色并走下面的高保真路径；其余标题走普通逐字路径。`display:flex` 并不会被一概排除；站点当前 qualifying 的标题、文章标题与 article 里的 h1 会被实测覆盖。
+ - `pre` 是独立的高保真任务类别。`discoverTasks` 遍历 root 内可见的 `pre`（跳过 `#comments`、外层 opt-out／隐藏／交互控件，以及不应再嵌套的 `code`/`kbd`/`samp` 等祖先）；`codePieces` 取其中全部非空文本节点，包括语法高亮 token、缩进、换行与空白。每个 `pre` 只有一个 `kind: "code"` 任务、一个框、一个 caret 与一条 Highlight 名；它按字素沿同一内部流逐字推进到末尾，不按 token 拆给多个 worker，也不改写代码 DOM 或字符。复制按钮、脚本样式、表单控件与显式关闭节点被排除。
+ - 文本目标中，符合叶子块、可见且含可分文字条件的 `h1,h2,h3,h4` 一律获得 display heading 角色并走下面的高保真路径，不再按 computed fontSize 或 display 类型筛选；`p`、`li`、`figcaption` 等文本任务仍走普通逐字路径。实测文章里的 H1×4、H2×6、H3×3、H4×2 均走完全部标题阶段。
 - 独立 `img` 也可是任务；已有文本任务自身或后代包含的图片不重复记账，因此 `p` 内的文章配图不会从段落中单独拆出。图片由可选 WAAPI 淡入加向外增长的蓝框呈现，没有 Highlight 与 caret。任务只归属最近的 unit；容器外或没有可见 unit 的内容不会被隐藏。
 - `collectSurfaces` 从 `div, article, aside, ul, ol, li, dl, blockquote` 中选 computed radius ≥ 8px、宽 ≥ 140、高 ≥ 56、有非透明背景／背景图／阴影、且包含候选文字任务的语义容器；不含 unit 或 opt-out。每个文本任务取最近包含它的表面作为 blocker。没有硬编码首页的 `.features` 类名，其他符合语义与视觉条件的表面也会参与。
 
@@ -121,15 +123,16 @@ head 中同步加载 cvooc-reveal.js
 
 **导航：独立 chrome actor。** beginObservation 与正文并发启动 beginChrome。它只读站点现有 header（`header.site-header` 否则 `header`，`.header-inner`）中的可见品牌、桌面菜单文字及带非透明背景的 active 项；移动端隐藏的导航文字不参与。原标签先用 visibility 暂隐，同时暂隐 active pill 的背景；专用 cross actor 先绘 header 底分隔线与圆角 active pill 的 ghost。之后每个可见 label 由一个专用 I-beam actor 在真实位置逐前缀键入（临时 `.cv-rv-chrome-text` 节点按 computed style 摆放，Range 测 caret），完成一项即恢复对应原元素的完整显示；全部完成后移除 chrome helper、actor 和原元素的临时内联样式。QA 抽样到 8 个桌面标签、34 个不同前缀。选择器缺失、显示隐藏或没有菜单时只跳过相应的可选动作，不影响正文。
 
-**大标题：画框→输入→放大→拖动归位。** paintHeading 先保存 h1/h2 的原 `font-size / line-height / min-height / transform` 等内联状态，将尚未揭示的字用 Highlight 遮住，把字号降为 `HEADING_START = 18`（`lineHeight = 22.5`，min-height 保留原占位），所以最终布局不被临时字号改变。随后 cross 光标沿 draft 边界拖出蓝框（约 0.28s），box 随逐字 caret 的实测边界调整；字全部出现后 caret 消失、mask 满，measure 光标按真实字形边界把字号从 18 连续放大到 `final × 1.055` 再回 final（约 0.62s + 0.28s tween，途中实测 89 个不同字号），再以 arrow 拖动右下 handle、用 transform 偏移 (`32px, 9px`) 并缓慢精确回零，框淡出后还原因 style。与参考演示的离散字号和按 guide 测距不同，这里用连续 tween 和精确回零的位移表达同一阶段感；没有随机初偏移，不读 guide 数据来改变最终布局。
+**标题（H1–H4）：画框→输入→连续放大→拖动归位。** `paintHeading` 先保存标题的原 `font-size / line-height / min-height / transform` 等内联状态，把尚未揭示的字用 Highlight 遮住，设 `draftSize = Math.min(HEADING_START, final × HEADING_DRAFT_RATIO)`，其中 `HEADING_START = 18`、`HEADING_DRAFT_RATIO = .72`；draft 行高为 `draftSize × 1.25`，min-height 保留占位，最后还原原内联状态。实测 H1/H2 从 18px、H3 从 13.248px、H4 从 11.52px 起笔（对应终字号 40、25.6、18.4、16px）。随后 cross 沿 draft 的实时字形边界拖出蓝框（约 0.28s）；框与 caret 随逐字前缀和重排后的实测位置更新。字全部出现后 caret 消失、mask 满，measure 按真实字形边界把字号连续 tween 到 `final × 1.055` 再回 final（约 0.62s + 0.28s；最终实测每个标题经过 127–160 个不同字号，并非固定离散档位），再以 arrow 拖动右下 handle、用 transform 偏移 (32px, 9px) 后缓慢精确回零，框淡出并恢复原 style。临时字号是标题自己的可逆样式；它把后续段落向下推时，引擎不重播那些段落的打字，只把尚未结算任务的蓝框和 caret 同步到新文档流位置（见 2.4）。
 
-**卡片表面：先画框，再解锁子文本。** startSurfaces 给有文字任务的候选表面加 `cv-rv-surface-pending`（只把背景材质暂清空，不动文字颜色）。IntersectionObserver 看到任务的 blocker 未完成时把任务置为 `held`，只启动一次 surface：cross 光标拖一个 `.cv-rv-card` ghost 从零到真实 docRect，圆角与尺寸跟随，再由 ghost 材质过渡到原元素的 computed backgroundColor／borderRadius／boxShadow，同时移除 pending 类并恢复原生表面；然后 releaseSurface 才把 held 子任务送入正文队列并补 worker。子文字开始绘制严格晚于表面完成。QA 里的首页 `.features` 是通用条件自然选中的代言者（实测 x=598 y=737 w=523 h=288，radius=22px，原生背景 `rgb(242,240,236)`）；没有特判这个类，也没有改首页模板。
+**卡片表面：先画框，再解锁子文本。** startSurfaces 给有文字任务的候选表面加 `cv-rv-surface-pending`（只把背景材质暂清空，不动文字颜色）。IntersectionObserver 看到任务的 blocker 未完成时把任务置为 `held`，只启动一次 surface：cross 光标拖一个 `.cv-rv-card` ghost 从零到真实 docRect，圆角与尺寸跟随，再由 ghost 材质过渡到原元素的 computed backgroundColor／borderRadius／boxShadow，同时移除 pending 类并恢复原生表面；随后约 0.22s 淡出 ghost，guard 后从 DOM 移除，**之后**才置 `surface.done = true` 并调用 `releaseSurface` 把 held 子任务送入正文队列、补 worker。这是严格顺序：H3/H4 改为 heading 后启动更早，旧回归暴露出 ghost 淡出前过早 release 的竞态；最终版把释放后置，并提供取消路径清理，使子文字开字晚于 ghost 消失与原生材质恢复。QA 里的首页 `.features` 是通用条件自然选中的代言者（实测 x=598 y=737 w=523 h=288，radius=22px，原生背景 `rgb(242,240,236)`）；没有特判这个类，也没有改首页模板。
 
 **红色范围线：只描当前活动 unit。** guideState = {active, want, busy}。refreshGuides 按 DOM 顺序扫描 candidates，取首个未 settled 且在视口内的 task.unit 作为 want；pumpGuides 保证同一时刻只有一个建线循环。want 与 active.unit 不相同时先把旧线在约 0.24s 内淡到 0 并销毁，再为 want 画三条 `#F24822` 细线：以 unit 的 docRect 做左、右两条竖线（从 top 向下）与一条 top 横线（从 right 向左）；宽度 1px，三个独立光标与节点位于相同文档坐标平面。围绕矩形而非无限延伸的十字线。任务逐个结算时 refreshGuides 重新选 want，因此当前可见任务全完成就淡出；**视口外的 pending 不再阻止线退场**。之后滚入新的可见 unit 时重画对应矩形。没有额外的发光或脉冲效果。这一状态机修掉了早期版本“about 区域三条线长期 opacity 1”的缺陷。
 
 ### 2.4 光标、坐标与并发池
 
 所有临时视觉节点都在 `.cv-rv-layer` 内：`position: fixed; inset: 0; z-index: 80; overflow: clip; pointer-events: none; user-select: none; aria-hidden="true"`。其子 `.cv-rv-plane` 是原点在文档左上角的坐标平面，`syncPlane()` 把它设为 `translate3d(-scrollX,-scrollY,0)`；光标、蓝框、尺寸标签、caret、guide 和卡面 ghost 全存文档坐标。scroll 监听是 passive 且直接同步平面，`edgeStart()`、`exitActor()`、`placeCaret()`、`makeDocBox()`、`paintTask()` 都显式换算滚动偏移，所以即使站点的 `scroll-behavior: smooth` 让视口连续滑行，框也会贴着原文字移动。
+**覆盖层必须跟文档流，而不是只跟滚动。** 普通文字任务的坐标不能在建任务时冻结。每帧 `frame()` 在推进 tween 和 actor 后调用 `syncTaskLayouts()`，遍历尚未结算的任务：heading 的蓝框取自其 live glyph range，普通任务取元素当前矩形；随后用当前已显示字素的 `rectOfUnit()` 重放 caret。标题改字号引起后续文本下移时，未结算的框和光标在同一帧移到新位置；滚动偏移由文档坐标平面另行抵消。任务最终仍恢复原标题 inline style，因此不会留下布局改动。
 
 这是重写修正的核心：只把 fixed overlay 直接放在视口坐标会在平滑滚动时迅速错位；而首个 intersection 到达时只按当时 queue.length 建 1 个 actor、之后不再补员，则会把 20 并发退化为一个 worker 串行。现在的实现同时做了文档坐标对齐，以及每次相交／入队都按剩余空位补齐。
 
@@ -158,8 +161,8 @@ head 中同步加载 cvooc-reveal.js
 
 - **一个源 JS 文件、一个发布的 minified JS 文件**。CSS 字符串、SVG 路径与样式都在源文件里；运行时没有 npm 包、CDN、字体或 Reveal 自己的网络请求。Hugo 的 `js.Build` 用内置 esbuild 打包压缩，不会把开发依赖发给访问者。
 - 同步载入是有意的：在 head 阶段就注入防闪现规则，避免大块正文闪现后才隐藏。构建后文件名带内容指纹，标签带 SRI。
-- 本地最终生产构建实测（2026-12-16，Hugo 0.150.1+extended）：源文件 53,992 B；生成的 `cvooc-reveal.min.a38e15561a4933bbb20e2fa81f1f61df15b638fa288dc4719f205b40a0540c48.js` 为 31,785 B（gzip level 9 为 11,070 B）。CI 的 Hugo 版本或压缩器版本不同可改变字节数与哈希，应重新以构建产物为准。作为对照，参考库的 min 文件约 41,319 B，swarm-site 的演示 bundle 约 184,683 B。
-- 裁掉参考库的 HUD、自定义事件总线、配置 API、复制粘贴、反向拆建等整站功能，也裁掉头像 splash、鼠标群、音效和配置面板。顶部命名的节奏常量是 `POOL_SIZE = 20`、`SLOT_COUNT = POOL_SIZE = 20`、`FONT_WAIT = 1000`、`HEADING_START = 18`；具体 tween 时长写在相关函数内，guide 红色是独立 CSS 常量。
+ - 本地最终生产构建实测（2026-12-16，Hugo 0.150.1+extended）：源文件 56,216 B；生成的 `cvooc-reveal.min.84df676fcf1efc798e98cee135be8b173af1356c0b4af5edaed39c4c1c2392c4.js` 为 32,281 B（gzip level 9 为 11,168 B）。CI 的 Hugo 版本或压缩器版本不同可改变字节数与哈希，应重新以构建产物为准。作为对照，参考库的 min 文件约 41,319 B，swarm-site 的演示 bundle 约 184,683 B。
+ - 裁掉参考库的 HUD、自定义事件总线、配置 API、复制粘贴、反向拆建等整站功能，也裁掉头像 splash、鼠标群、音效和配置面板。顶部命名的节奏常量是 `POOL_SIZE = 20`、`SLOT_COUNT = POOL_SIZE = 20`、`FONT_WAIT = 1000`、`HEADING_START = 18`、`HEADING_DRAFT_RATIO = .72`；具体 tween 时长写在相关函数内，guide 的 `#F24822` 写在它的 CSS 中。
 - 现代浏览器基线：Hugo `target: es2022`，原生 `Intl.Segmenter`、可选 WAAPI、CSS Highlight、IntersectionObserver。没有 Babel、polyfill 或框架；无 `Intl.Segmenter` 时仍能按 `Array.from` 逐码点揭示，无 Highlight 时直接呈现原文。
 
 ## 3. 与参考行为的对照
@@ -169,10 +172,11 @@ head 中同步加载 cvooc-reveal.js
 | 初始隐藏、字体等待 | 有 | 有（通用建页） | 有；等 `fonts.ready` 或 1000ms，能力缺失或 reduce 不隐藏 |
 | rAF 自定义时间线 | 有 | 有 | 有；自建 timer/tween/actor token，可取消 |
 | 文本逐字揭示 | 有（内部 `rv-untyped`） | 有 | 有（自建 20 个 `cv-rv-tN`，字素级 Range） |
+| 文章代码块 | 本轮未另行观测 | 非专用路径 | 每个 `pre` 一个任务：一个框／光标／Highlight，整块含换行与缩进逐字揭示 |
 | 多色光标／工具／名字 | 有 | 有 | 有；六类工具、11 色与固定短名，受池与 helper 管理 |
 | 导航 | 真实 header 上逐字输入 | 通用任务自动分派 | 独立 chrome actor：画线／active pill ghost→逐前缀输入→恢复原标签 |
-| 大标题 | 逐字与 transform 缩放组合 | 通用 draw/grow/move 状态 | display heading：蓝框→18px 打字→连续放大≤5.5%→拖动归位→还原 style |
-| 卡片／有文字的表面 | 表面与子文本分阶段 | 有 frames/guides | cross 拖 ghost→过渡到原背景→解锁子文本；按通用条件选表面 |
+| 标题 | 逐字与 transform 缩放组合 | 通用 draw/grow/move 状态 | H1–H4：蓝框→自适应草稿字号打字→连续放大≤5.5%→拖动归位→还原 style；框／caret 跟随文档重排 |
+| 卡片／有文字的表面 | 表面与子文本分阶段 | 有 frames/guides | cross 拖 ghost→过渡并恢复原背景→ghost 淡出移除后解锁子文本；按通用条件选表面 |
 | 参考线 | 有，随 section／heading 淡出 | 有红色 guide 与 selection 逻辑 | 只描当前可见未完成 unit 的左右竖线与顶横线 `#F24822`，淡出切组 |
 | 鼠标跟随 swarm | 有，约 6s 会话并离场 | 有 idle 视觉；默认留在屏幕 | 不包含；不监听指针，移动鼠标不生成 actor |
 | 滚动懒揭示 | 有，向下随滚动进入 | 有；可向上 deconstruct | 有；任意方向进入视口即入队，未开始的离屏项退回 pending，不反向拆建 |
@@ -183,41 +187,58 @@ head 中同步加载 cvooc-reveal.js
 
 ## 4. 浏览器验收
 
-最终源码通过 `./hugo.exe --minify --environment=production --destination <临时目录>` 实际构建（本地 v0.150.1+extended，191 pages、114 static files、0 errors）。用临时 HTTP 服务加载生产构建产物中带内容指纹的最终 JS，在无头 Chromium（Playwright，隔离上下文）运行；非本站请求返回 204，不参与验证。以下是清理无死代码后的最后一轮实测，动画带随机性，不将这些时刻当作固定帧数。八个场景全部通过，`pageerror` 与脚本 console warning/error 均为空。
+最终源码通过 `./hugo.exe --minify --environment=production --destination <临时目录>` 实际构建（本地 v0.150.1+extended，191 pages、114 static files、0 errors）。用临时 HTTP 服务加载生产构建产物中带内容指纹的最终 JS，在无头 Chromium（Playwright，隔离上下文）运行；非本站请求返回 204，不参与验证。以下是修正标题重排／H1–H4／pre 输入并删除重复提前释放后的最终实测，动画带随机性，不将这些时刻当作固定帧数。主矩阵八个场景全部通过，`pageerror` 与脚本 console warning/error 均为空；另有首页滚动复验和标题／代码块定向逐帧探针通过。
 
 ### 4.1 首页高保真逐帧断言（1280×900）
 
-验证脚本 `installHfTrace` 在页面加载前挂 MutationObserver 与 rAF，直接读 DOM 类型、位置、计算样式和范围，不靠截图猜阶段；对首屏一轮 6080ms、901 帧的时间线逐项断言，最终终态再查全量清理。一次实测的阶段时间线（相对加载的毫秒）：
+验证脚本 `installHfTrace` 在页面加载前挂 MutationObserver 与 rAF，直接读 DOM 类型、位置、计算样式和范围，不靠截图猜阶段；对首屏最终轮 7757ms、970 帧的时间线逐项断言，最终稳定态再查全量清理。一次实测的阶段时间线（相对加载的毫秒）：
 
 | 动作 | 观察到的阶段与依据 |
 | --- | --- |
-| 导航 | 352ms 时原标签暂隐；675ms 已有 header 分隔线与 chrome helper；680ms 起 chrome 文字出现前缀；1348ms 出现 active pill ghost；1792ms 原标签恢复。抽样到 34 个不同前缀、分隔线最大宽 736px。终态 hiddenNav、chrome 文本、pill、规则节点全 0。 |
-| 标题 | 377ms 起始 draft（18px）；1114ms 完成蓝框且框随前缀文字调整，1136ms 仍在逐字，2325ms 全部字已开；2886→5197ms 连续放大到实测峰值 64.14px（89 个不同字号，最终原字号 60.8px）；4197ms 起拖动，4491ms 实测 transform 位移 (32,9)，5197ms 恢复原 style。随后没有 residual transform。 |
-| 卡片表面 | 377ms 出现 ghost；1542ms 到完整矩形；2009ms 材质成为原生背景，2047ms surface 标志恢复，2825ms 起其子文字才逐字（严格晚于表面），2553ms ghost 已消失。终态 `.features` 原背景 `rgb(242,240,236)`、radius 22px 原样，无 surface-pending。 |
-| 红线 | 377ms 开始画，1503ms 三条达到完整 hero 矩形（docRect x=160 y≈111.64 w=960 h≈211.19，r=1120）；首帧从零／单边增长，达到后一度 opacity≈1；5441ms 淡出结束。终态 guide 节点、opacity 与 actor 全 0。 |
-| 光标与清理 | 实际出现工具交集 arrow/cross/ns/ibeam/measure（`ew` 是可能使用的水平缩放形状，这次首页没有需要它的阶段）；`peak.boxes = 20`、`peak.hl = 19`、`peak.carets = 19`，正文并发不超 20。全局 hand 峰值 32 的构成见 2.4。首屏稳定后仍有 24 个下方 lazy pending 与 1 个未完成单位，但视口内 pending 0、可见文字全显、无溢出；完成清场后临时节点／类／CSS Highlights 全清，只余 style 与 live+ready。 |
+| 导航 | 387ms 原标签暂隐；711ms 已有 header 分隔线与 chrome helper，720ms 起 chrome 文字出现前缀；1386ms 出现 active pill ghost；1847ms 原标签恢复。抽样到 34 个不同前缀，分隔线最大宽 736px。终态 hiddenNav、chrome 文本、pill、规则节点全 0。 |
+| 首屏标题（h2.hero） | 425ms 起始 draft（18px）；1147ms 蓝框就绪，1167ms 正在逐字，2136ms 全部字已开；2674→5003ms 连续放大并回到终值，实测峰值 64.14px（58 个不同字号，原字号 60.8px）；3991ms 起拖动，4280ms 实测 transform 位移 (32,9)，5003ms 恢复原 style。随后没有 residual transform。H1–H4 全级与重排跟随的独立证据见 4.2。 |
+| 卡片表面 | 425ms 出现 ghost；1573ms 到完整矩形；2030ms 材质成为原生背景，2066ms surface 标志恢复；2284ms ghost 已消失，2365ms 起其子文字才逐字（严格晚于 ghost 清除和原生材质恢复）。终态 `.features` 原背景 `rgb(242,240,236)`、radius 22px 原样，无 surface-pending。 |
+| 红线 | 425ms 开始画 hero；1536ms 三条达到完整 hero 矩形（docRect x=160 y≈111.64 w=960 h≈211.19，r=1120）；首帧从零／单边增长，达到后一度 opacity≈1；5246ms hero 淡出结束。5256ms 起下一组 about（x=568.5 y≈322.83 w=551.5 h≈784.47，r=1120，b≈1107.3），6118ms 达完整，7141ms 淡出结束。切换时旧线已移除再画新线，终态 guide 节点、opacity 与 actor 全 0。 |
+| 光标与清理 | 实际出现工具交集 arrow/cross/ns/ibeam/measure（`ew` 是可能使用的水平缩放形状，这次首页没有需要它的阶段）；`peak.boxes = 20`、`peak.hl = 19`、`peak.carets = 19`，正文并发不超 20。全局 hand 峰值 32 的构成见 2.4。首屏稳定后（t≈7759ms）started=29、可见 pending=0、wait=1、units=2；下方仍有 24 个视口外 lazy pending 保持有意隐藏的元数据，视口内可见文字 29/29 全显、hiddenVisible=0、overflow=0；hand、box、caret、layer、guide、Highlight 均 0，只留无视觉副作用的 `#cv-rv-style` 与 `html.cv-rv-live.cv-rv-ready`。 |
 
-### 4.2 回归矩阵
+### 4.2 标题流式重排、H1–H4 与代码块定向验证
+
+另用独立定向探针在同一个生产构建的 `/posts/技巧/windowsterminal配置/` 上按 `y += 480` 逐段滚完整页，从加载前起用 rAF 记录主区 H1–H4 的实时字号、inline style、蓝框与 caret 位置，以及每个 `pre` 活动时的框／光标 ID、Highlight 名称与已显示字符数；最终 raw 共 9221 帧、覆盖约 52s。该文章发现 49 个任务，其中 15 个标题（H1×4、H2×6、H3×3、H4×2）和 9 个 `pre`，其余为 P／LI 等。探针只用于验收，不在产品内，也不把时刻当作固定行为。
+
+| 级别（数量） | 终字号 px | 草稿字号 px | 实测峰值 px |
+| --- | ---: | ---: | ---: |
+| H1（4） | 40 | 18 | 42.2 |
+| H2（6） | 25.6 | 18 | 27.008 |
+| H3（3） | 18.4 | 13.248 | 19.412 |
+| H4（2） | 16 | 11.52 | 16.88 |
+
+15 个标题全部走完草稿→逐字→连续增长与回落→拖动归位→恢复原 style。每个标题都跨越大量不同计算字号（从最终 raw 复算为 127–160 个），同一蓝框 ID 从形成到结算保持，框位置与实时字形边界的全程误差小于约 0.1px，每项都实际到达 `translate3d(32px, 9px)` 再精确归零。结束后 15 项的临时 style 全为 null，字号、行高、文字和布局恢复；全页完成后无 Highlight、临时框、光标、guide、actor 或内容类残留。
+
+专门检查临时字体推挤的独立 rAF 探针也在该文章采 920 帧、约 5422ms，逐帧对照蓝框左上角与当前标题字形范围、caret 与前一已显示字素的实时右缘／顶／高。最大位置误差 0.02px，badFrames=0，未发现错位；有 5 个 caret 帧处于输入完成后的 0.16s 淡出，仍精确落在本任务最后字形上，属于正常收尾，looseBad=0。后续段落与标题被临时放大向下推时，尚未结算的覆盖层随新文档流位置更新，不重播已完成的打字。
+
+9 个 `pre` 代码块按出现顺序为 1394、60、206、159、250、380、45、279、1789 个字符。每块在活动期间始终只有同一个 caret actor，并出现在其全部 active 帧（各块 484、478、465、475、495、416、414、463、502 帧）；全程同一蓝框 ID、唯一 Highlight 名，每帧该块名下恰好 1 条 Highlight；已显示字符数从 1 单调增长到该块 total，结束后全文可读、`textSame=true`、style 为 null、pending/unit 类清除。缩进、空白与换行也计入同一输入流，未被拆成逐 token 的多个 worker。索引 6 的批处理块含很长的行，caret 中心可横向超出 pre 外框最多 390.3px，但同一 actor 在全部 416 个 active 帧均在；其它 8 块的光标位于外框内，这是长行的正常横向溢出而非光标缺失。
+
+### 4.3 回归矩阵
 
 | 场景 | 最终轮观察到的结果 |
 | --- | --- |
-| 首页 lazy 与滚动清场 | 53 个任务，初始启动 29、pending 24、units 2；初始峰值 boxes 20、hl 19。滚到 max=1033 后 53 项全完成，底部与回顶的 guide、pending、wait、actor、box、caret、highlight 皆 0，只留 live/ready/style。 |
-| `/posts/` 列表与滚回重访 | 56 个链接 + 56 个时间共 112 项；初始启动 30，余 82 为视口外 pending，峰值 hands/boxes/hl 31/20/20。平滑滚到底开始其余下 82 项；瞬时向上 y=1877 → 96、1527 → 108、1177 → 112，待办归零。最终 112 全完成、可读、无重复隐藏已读内容，`pendingTags` 仅剩未征用标签的元数据不参与可见性；临时节点全清。 |
-| 宽度中断与移动指针 | 1280×900 活跃时（约 475ms snap：hands32、boxes1、guides3、live/style true、可见文字仅1/29）把宽度改为 900×900，等 160ms 防抖后清场：live/ready/style false，hands/boxes/carets/layers/guides/hl/pending 全 0，cvNodes 0，hiddenVisible 0，visibleText 从 1→20/20 且无溢出。之后发鼠标移动仍无 actor；尺寸中断不重启。 |
-| reduced-motion 初始 | 从加载起 reduce：style、任何 cv-rv 节点、class 都不存在，started=0、live=false、可见文字 29/29。 |
-| reduced-motion 动态 | 运行到 active 状态（hands32、boxes1、guides3、pending52）后动态切换：立即 stop，数量全 0、cvNodes 0、可见文字 29/29，style/live/ready 移除。 |
-| 不支持 CSS Highlight | init 前使 `window.Highlight` 和 `CSS.highlights` 缺失：不注入样式、不藏文字、不起动画，started=0、overlay/style/cvNodes=0、29/29 目标文字正常可读。 |
-| 移动端 375×812 触屏 | 53 项，初始启动 16、pending 37、峰值 boxes/hl 16/15，可见区隐藏文字 0；平滑滚到底启动到 47，峰值 boxes/hl 20/20；瞬时滚回 y1573 → 50、y1133 → 53，最终 pending0、临时节点全清，可见文字全显、无横向溢出。 |
-| 文章页（标题、段落、代码、图片） | 21 项：H1×2、P×13、H2×6；初始启动 7、pending14、峰值 boxes 7。约 495px 步进到 y=3286，启动数 7→11→17→18→18→18→21→21，最终全完成并清场，guides/hl/cvNodes 的临时值归零。固定内容 pre=4、code=4、img=2、heading=8 保留，跳过区的被标记元素始终 0，代码文本长度 2475 不变。 |
+| 首页 lazy 与滚动清场 | 独立最终构建探针从 1280×900 的 y=0 分三段到 max=1033 再回顶。53 项中初始启动 29、pending 24、wait 1、units 2、视口内 pending 0；峰值 boxes 20、hl 19。到底后 pending／wait／units 全为 0；约 22.3s 回到顶部稳定后 pending、wait、actor、box、caret、guide、临时节点、Highlight、角色文字全 0，hiddenNav=0，仅留 live/ready/style。 |
+| `/posts/` 列表与滚回重访 | 56 个链接 + 56 个时间共 112 项；初始启动 30，余 82 为视口外 pending，峰值 boxes/carets/hl 为 20/20/20（全局 hand 峰值 31，构成见 2.4）。平滑滚到底启动到 82、pending 30；瞬时向上 y=1877→96、1527→108、1177→112，待办归零。最终 112 全完成、可读、无重复隐藏已读内容，pending／wait／unit／actor／框／caret／highlight／guide 全 0，只留 html 状态与样式。 |
+| 宽度中断与移动指针 | 1280×900 活跃时（t≈446ms：hands32、boxes3、guides3、started3、pending50、视口内 pending26、wait1、units4、hl3，live/style true，hiddenVisible19、可见文字10/29）把宽度改为 900×900，等 160ms 防抖后清场：live/ready/style false，hands/boxes/carets/layers/guides/hl/pending/wait/units 与 cvNodes 全 0，hiddenVisible=0，可见文字 20/20 且无溢出。之后发鼠标移动仍不重启，数量保持 0。 |
+| reduced-motion 初始 | 从加载起 reduce：style、任何 cv-rv 节点和 class 都不存在，started=0、live=false、hiddenVisible=0、可见文字 29/29。 |
+| reduced-motion 动态 | 运行到 active 状态（t≈444ms：hands32、boxes3、guides3、pending50、wait1、units4、hl3、live/style true，hiddenVisible19、可见文字10/29）后动态切换：立即 stop，hands/boxes/carets/layers/guides/hl/pending/wait/units/cvNodes 全 0，hiddenVisible=0、可见文字 29/29，style/live/ready 移除。 |
+| 不支持 CSS Highlight | init 前使 `window.Highlight` 和 `CSS.highlights` 缺失：不注入样式、不藏文字、不起动画，started=0、overlay/style/cvNodes=0、hiddenVisible=0、29/29 目标文字正常可读。 |
+| 移动端 375×812 触屏 | 53 项，初始启动 16、pending 37、wait2、units3，峰值 boxes/hl 20/20、全局 hand 峰值 24，hiddenVisible=0；平滑滚到底启动到 47、pending6；瞬时滚回 y1573→50、y1133→53，最终 pending／wait／units／临时节点全清，可见文字全显、无横向溢出。 |
+| 文章页（标题、段落、代码、图片） | `/posts/技巧/使用php为docsify添加阅读密码支持/` 共 25 项：H1×2、H2×6、P×13、PRE×4。初始启动 7、pending18、峰值 boxes/carets/hl 均 7；约 495px 步进到 y=3286，启动数 7→11→18→21→21→21→25→25，最终全完成并清场，pending／wait／unit/hl／guide／临时节点皆 0。固定 DOM 的 pre4／code4／img2／heading8 保留，跳过区标记元素始终 0，代码文本长度 2475 和布局前后一致；最终只留 html 状态类与样式。 |
 
 判定可读性时直接取 `getComputedStyle(...).visibility`、文字节点与真实几何，而不是只看类名；视口外尚未轮到的 hidden 是懒揭示预期，所以分两套断言：演出中只要求“当前可见的文字没有一项被隐藏”，完成并滚动遍历全页后再要求 pending／wait／unit／actor／框／caret／highlight／guide 全归零，并单独核对标题字号、transform、导航 style、表面材质这些临时改写都已还原。最终截图也逐张核对移动端、文章、中断与 reduced-motion 页面，没有光标、蓝框或空白标题残留。
 
-### 4.3 尚未验证或不应过度声明的部分
+### 4.4 尚未验证或不应过度声明的部分
 
 - 只实测了 Chromium（1280×900、900×900、375×812 触屏上下文）；没有把 Firefox、Safari、旧浏览器或真实手机 GPU 说成已验证，兼容性结论来自标准 API 与降级检查。
 - 未做低端设备帧率／内存基准；体积是可复算的字节数，并发、可读性与清理有断言，但流畅度不是跨设备保证。
 - 没有测试阅读器、强制颜色模式、隐私设置拦截全部脚本，或后台标签页暂停后恢复的时序；visibilitychange 的恢复仅有代码路径，不在本轮自动断言内。单独改视口高度不触发清理（只比较宽度），加载后从 reduce 切回非 reduce 也不会自动启动，均属明确的实现边界。
-- 原站与 swarm-site 都有未公开实现，本实现不声称逐帧等价；四类动作是行为级真 DOM 改编，阶段时长与几何参数不与演示包的内部数据一一相同。头像 splash、鼠标跟随群、音效等未复刻；光标群、框体数量与时长也不保证与原站或演示相同。
+- H1–H4 全级和逐 pre 的单光标统计来自同一篇内容丰富的文章（4 个 H1、6 个 H2、3 个 H3、2 个 H4、9 个 pre）；其他文章的泛化另有含 4 个 pre 的回归场景，不声称逐页人工验证全站所有代码块。原站与 swarm-site 都有未公开实现，本实现不声称逐帧等价；四类动作是行为级真 DOM 改编，阶段时长与几何参数不与演示包的内部数据一一相同。头像 splash、鼠标跟随群、音效等未复刻；光标群、框体数量与时长也不保证与原站或演示相同。
 
 ## 5. 交付文件与后续维护
 
@@ -227,4 +248,4 @@ head 中同步加载 cvooc-reveal.js
 | `layouts/_partials/head.html` | 用 Hugo `js.Build` 压缩、加指纹与 SRI 并同步加载；不承载 Reveal 业务逻辑 |
 | `docs/cvooc-reveal-research.md` | 本调研、最终架构、对照与验收记录 |
 
-日后要调节奏，优先改脚本顶部仍有名字的 `POOL_SIZE`（同时决定 Highlight 槽位数）、`FONT_WAIT` 和 `HEADING_START`；高保真 helper 的时长写在 beginChrome／paintHeading／drawSurface／guide 函数里。改后应重新生产构建（更新指纹与 SRI）并重跑高保真顺序、终态清理、并发上限和旧回归矩阵。要关闭某块动画，在其容器加 `data-cv-reveal="off"`；要全局停用只需去掉 head 中的接入和资源。正常构建后 Hugo 会自动生成新的 minified 指纹文件，无需手工维护 `public/` 或版本查询参数。
+日后要调节奏，优先改脚本顶部仍有名字的 `POOL_SIZE`（同时决定 Highlight 槽位数）、`FONT_WAIT`、`HEADING_START` 和 `HEADING_DRAFT_RATIO`；高保真 helper 的时长写在 beginChrome／paintHeading／drawSurface／guide 函数里。改标题流程要同时回归 `syncTaskLayouts()` 的每帧框／caret 重放，改代码块发现要回归 `codePieces()` 的单流与空白换行；改后应重新生产构建（更新指纹与 SRI）并重跑高保真顺序、终态清理、并发上限、重排与单光标探针和旧回归矩阵。要关闭某块动画，在其容器加 `data-cv-reveal="off"`；要全局停用只需去掉 head 中的接入和资源。正常构建后 Hugo 会自动生成新的 minified 指纹文件，无需手工维护 `public/` 或版本查询参数。

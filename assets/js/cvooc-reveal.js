@@ -16,6 +16,7 @@
   const SLOT_COUNT = POOL_SIZE;
   const FONT_WAIT = 1000;
   const HEADING_START = 18;
+  const HEADING_DRAFT_RATIO = .72;
   const CANCEL = Symbol("cancel");
 
   const PALETTE = [
@@ -162,6 +163,10 @@
         }
       }
       for (const a of actors) tickActor(a, dt);
+      // A heading changing its font-size or line-height can reflow every block
+      // on the page. Re-read the live boxes and caret anchors after every frame's
+      // tweens so none of the overlays is left at a pre-reflow position.
+      syncTaskLayouts();
       if (!stopped && (timers.size || tweens.size)) {
         rafId = requestAnimationFrame(frame);
       } else running = false;
@@ -324,6 +329,19 @@
   const SKIP_SELECTOR = "pre,code,kbd,samp,script,style,noscript,textarea,select,button,[hidden],[aria-hidden='true'],.copy,#comments,[data-cv-reveal='off']";
   const BLOCK_SELECTOR = "h1,h2,h3,h4,p,li,figcaption";
 
+  function addTextPiece(node, pieces, units) {
+    const text = node.nodeValue, gs = [];
+    if (segmenter) {
+      for (const s of segmenter.segment(text)) gs.push([s.index, s.segment.length, s.segment]);
+    } else {
+      let i = 0;
+      for (const ch of Array.from(text)) { gs.push([i, ch.length, ch]); i += ch.length; }
+    }
+    if (!gs.length) return;
+    pieces.push({ node, gs });
+    for (const g of gs) units.push({ node, start: g[0], len: g[1], ch: g[2] });
+  }
+
   function textPieces(el) {
     const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
       acceptNode(node) {
@@ -335,18 +353,25 @@
     });
     const pieces = [], units = [];
     let node;
-    while ((node = walker.nextNode())) {
-      const text = node.nodeValue, gs = [];
-      if (segmenter) {
-        for (const s of segmenter.segment(text)) gs.push([s.index, s.segment.length, s.segment]);
-      } else {
-        let i = 0;
-        for (const ch of Array.from(text)) { gs.push([i, ch.length, ch]); i += ch.length; }
+    while ((node = walker.nextNode())) addTextPiece(node, pieces, units);
+    return { pieces, units };
+  }
+
+  // Syntax highlighting splits a code block into hundreds of text nodes. Treat
+  // all of them, including indentation and newlines, as one typing stream so
+  // the reveal does not wait for (or fight with) a cursor per token.
+  function codePieces(el) {
+    const walker = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const parent = node.parentElement;
+        if (!node.nodeValue || !parent) return NodeFilter.FILTER_REJECT;
+        if (parent.closest(".copy,button,script,style,noscript,textarea,select,[hidden],[aria-hidden='true'],[data-cv-reveal='off']")) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
       }
-      if (!gs.length) continue;
-      pieces.push({ node, gs });
-      for (const g of gs) units.push({ node, start: g[0], len: g[1], ch: g[2] });
-    }
+    });
+    const pieces = [], units = [];
+    let node;
+    while ((node = walker.nextNode())) addTextPiece(node, pieces, units);
     return { pieces, units };
   }
 
@@ -389,6 +414,13 @@
         found.push({ el: target, kind: "text", pieces: data.pieces, units: data.units, total: data.units.length });
       }
     }
+    for (const el of root.querySelectorAll("pre")) {
+      if (el.closest("[data-cv-reveal='off'],#comments,[hidden],[aria-hidden='true'],button,script,style,noscript,textarea,select,kbd,samp,code")) continue;
+      if (!isLaidOut(el)) continue;
+      const data = codePieces(el);
+      if (!data.units.length) continue;
+      found.push({ el, kind: "code", pieces: data.pieces, units: data.units, total: data.units.length });
+    }
     const textEls = found.map(t => t.el);
     for (const el of root.querySelectorAll("img")) {
       if (el.closest(SKIP_SELECTOR) || !isLaidOut(el)) continue;
@@ -407,9 +439,7 @@
   }
 
   function isDisplayHeading(el) {
-    if (!el.matches("h1,h2") || el.closest("ul,ol,table,blockquote")) return false;
-    const cs = getComputedStyle(el);
-    return parseFloat(cs.fontSize) >= 34 && cs.display !== "inline" && cs.display !== "inline-flex";
+    return el.matches("h1,h2,h3,h4");
   }
 
   // All special paint routines work in document coordinates. The overlay plane
@@ -438,13 +468,30 @@
     if (visible !== false) parts.dim.textContent = Math.round(r.width) + " × " + Math.round(r.height);
   }
 
-  function makeDocBox(task, r) {
-    const box = taskNode(task, "cv-rv-box");
-    box.innerHTML = '<i></i><i></i><i></i><i></i><b class="cv-rv-dim"></b>';
-    const parts = { box, dim: box.lastChild };
-    if (r.top + r.height > scrollY + innerHeight - 40) { parts.dim.style.top = "auto"; parts.dim.style.bottom = "calc(100% + 6px)"; }
-    putBox(parts, r);
-    return parts;
+  function taskRect(task) {
+    // Headings measure their glyphs because a drag is a transform on the text;
+    // every other box follows its element's border box in document coordinates.
+    return task.role === "heading" ? glyphRect(task) : docRect(task.el.getBoundingClientRect());
+  }
+
+  function drawTaskBox(task) {
+    const parts = task.box;
+    if (!parts) return null;
+    const r = taskRect(task), p = task.boxP;
+    const shown = p >= 1 ? r : { left: r.left, top: r.top, width: r.width * p, height: r.height * p };
+    putBox(parts, shown);
+    return shown;
+  }
+
+  function syncTaskLayouts() {
+    for (const task of candidates) {
+      if (task.settled) continue;
+      if (task.box) drawTaskBox(task);
+      if (task.caret && task.typeActor && task.total > 0) {
+        const shown = Math.max(1, Math.min(task.total, task.shown));
+        placeCaret(task.typeActor, task.caret, rectOfUnit(task.units[shown - 1]));
+      }
+    }
   }
 
   function restoreTaskStyle(task) {
@@ -479,6 +526,7 @@
     if (task.settled) return;
     task.settled = true;
     if (task.slot >= 0) { releaseSlot(task.slot); task.slot = -1; }
+    task.box = null; task.boxP = 0; task.caret = null; task.typeActor = null; task.shown = 0;
     for (const node of task.nodes) node.remove();
     task.nodes.clear();
     for (const animation of task.animations) { try { animation.cancel(); } catch (_) {} }
@@ -510,62 +558,64 @@
   }
 
   function typeTask(token, actor, task, caret) {
+    task.caret = caret; task.typeActor = actor; task.shown = 1;
     applyMask(task, 1);
     placeCaret(actor, caret, rectOfUnit(task.units[0]));
-    let shown = 1;
     const duration = clamp(.9 + task.total * .028, .9, 2.4) * (.9 + Math.random() * .2);
     return tween(duration, p => {
       const count = Math.min(task.total, Math.max(1, Math.ceil(p * task.total)));
-      if (count === shown) return;
-      shown = count;
+      if (count === task.shown) return;
+      task.shown = count;
       applyMask(task, count);
       placeCaret(actor, caret, rectOfUnit(task.units[count - 1]));
     }, token);
   }
 
-  function makeBox(task, r) {
+  function makeBox(task) {
     const box = taskNode(task, "cv-rv-box");
     box.innerHTML = '<i></i><i></i><i></i><i></i><b class="cv-rv-dim"></b>';
-    box.style.transform = "translate3d(" + (r.left + scrollX) + "px," + (r.top + scrollY) + "px,0)";
-    box.style.width = "0px"; box.style.height = "0px";
     const dim = box.lastChild;
-    if (r.bottom + 38 > innerHeight) { dim.style.top = "auto"; dim.style.bottom = "calc(100% + 6px)"; }
-    dim.textContent = "0 × 0";
-    return { box, dim };
+    const r = taskRect(task);
+    if (r.top + r.height > scrollY + innerHeight - 40) { dim.style.top = "auto"; dim.style.bottom = "calc(100% + 6px)"; }
+    const parts = { box, dim };
+    task.box = parts; task.boxP = 0;
+    drawTaskBox(task);
+    return parts;
   }
 
-  function growBox(token, parts, r) {
+  function growBox(token, task) {
     return tween(.34, p => {
-      const w = r.width * p, h = r.height * p;
-      parts.box.style.width = w + "px"; parts.box.style.height = h + "px";
-      parts.dim.textContent = Math.round(w) + " × " + Math.round(h);
-    }, token, easeOut);
+      task.boxP = p; drawTaskBox(task);
+    }, token, easeOut).then(() => {
+      if (!task.box) return;
+      task.boxP = 1; drawTaskBox(task);
+    });
   }
 
   async function paintTask(token, actor, task) {
     guard(token);
     if (task.role === "heading") return paintHeading(token, actor, task);
     const el = task.el;
-    const first = task.kind === "text" ? rectOfUnit(task.units[0]) : null;
+    const textual = task.kind !== "image";
+    const first = textual ? rectOfUnit(task.units[0]) : null;
     const er = el.getBoundingClientRect();
-    const tx = (task.kind === "text" ? first.left + 1 : er.left + er.width * .5) + scrollX;
-    const ty = (task.kind === "text" ? first.top + first.height * .55 : er.top + er.height * .5) + scrollY;
+    const tx = (textual ? first.left + 1 : er.left + er.width * .5) + scrollX;
+    const ty = (textual ? first.top + first.height * .55 : er.top + er.height * .5) + scrollY;
     await moveActor(token, actor, tx, ty);
     guard(token);
     actor.press = 1; drawActor(actor);
-    setTool(actor, task.kind === "text" ? "ibeam" : "measure");
+    setTool(actor, textual ? "ibeam" : "measure");
     const slot = acquireSlot();
     if (slot < 0) { revealUnit(task.unit); el.classList.remove("cv-rv-pending"); return; }
     task.slot = slot; task.name = "cv-rv-t" + slot;
-    if (task.kind === "text") {
+    if (textual) {
       CSS.highlights.set(task.name, new Highlight(...rangesFor(task.pieces, 0)));
       revealUnit(task.unit);
       el.classList.remove("cv-rv-pending");
-      const r = el.getBoundingClientRect();
       const caret = taskNode(task, "cv-rv-caret");
       caret.style.setProperty("--c", actor.color);
-      const parts = makeBox(task, r);
-      const growth = growBox(token, parts, r);
+      const parts = makeBox(task);
+      const growth = growBox(token, task);
       const typing = typeTask(token, actor, task, caret);
       await Promise.all([growth, typing]);
       guard(token);
@@ -580,9 +630,8 @@
       }
       revealUnit(task.unit);
       el.classList.remove("cv-rv-pending");
-      const r = el.getBoundingClientRect();
-      const parts = makeBox(task, r);
-      await Promise.all([growBox(token, parts, r), tween(.68, () => {}, token)]);
+      const parts = makeBox(task);
+      await Promise.all([growBox(token, task), tween(.68, () => {}, token)]);
       guard(token);
       await tween(.16, p => { parts.box.style.opacity = String(1 - p); }, token);
     }
@@ -839,10 +888,12 @@
       ghost.style.borderRadius = cs.borderTopLeftRadius; ghost.style.boxShadow = cs.boxShadow;
       await sleep(.25, token); guard(token);
       surface.el.classList.remove("cv-rv-surface-pending");
-      surface.done = true;
-      releaseSurface(surface);
       await tween(.22, p => { ghost.style.opacity = String(1 - p); }, token);
       guard(token);
+      if (surface.ghost) { surface.ghost.remove(); surface.ghost = null; }
+      // Keep the children behind the surface until its ghost has fully gone.
+      surface.done = true;
+      releaseSurface(surface);
       await leaveAsync(actor);
     } catch (error) {
       if (error !== CANCEL && !stopped) console.warn("[cvooc-reveal]", error);
@@ -883,34 +934,43 @@
     task.slot = slot; task.name = "cv-rv-t" + slot;
     CSS.highlights.set(task.name, new Highlight(...rangesFor(task.pieces, 0)));
     saveTaskStyle(task);
-    const draftSize = Math.min(HEADING_START, finalSize); const draftLH = draftSize * 1.25;
+    // Every heading starts smaller than its settled size. The proportion keeps
+    // the grow visible for h3/h4 whose final size is below HEADING_START.
+    const draftSize = Math.min(HEADING_START, finalSize * HEADING_DRAFT_RATIO);
+    const draftLH = draftSize * 1.25;
     el.style.fontSize = draftSize + "px"; el.style.lineHeight = draftLH + "px"; el.style.minHeight = origRect.height + "px";
     revealUnit(task.unit); el.classList.remove("cv-rv-pending");
     const draft = glyphRect(task);
     await moveActor(token, actor, draft.left, draft.top, .26); guard(token);
     setTool(actor, "cross"); actor.press = 1; drawActor(actor);
-    const parts = makeDocBox(task, { left: draft.left, top: draft.top, width: 0, height: 0, right: draft.left, bottom: draft.top });
+    const parts = makeBox(task);
     await tween(.28, p => {
-      const w = draft.width * p, h = draft.height * p;
-      putBox(parts, { left: draft.left, top: draft.top, width: w, height: h });
-      actor.x = draft.left + w; actor.y = draft.top + h; drawActor(actor);
+      task.boxP = p;
+      const r = drawTaskBox(task);
+      actor.x = r.right; actor.y = r.bottom; drawActor(actor);
     }, token, easeInOut);
-    guard(token); putBox(parts, draft);
+    guard(token); task.boxP = 1; drawTaskBox(task);
     setTool(actor, "ibeam"); actor.press = 1; drawActor(actor);
     const caret = taskNode(task, "cv-rv-caret"); caret.style.setProperty("--c", actor.color);
     await typeTask(token, actor, task, caret); guard(token);
+    task.caret = null; task.typeActor = null;
     caret.remove(); applyMask(task, task.total);
     await sleep(.12, token); guard(token);
     setTool(actor, "measure");
-    let bounds = glyphRect(task);
+    let bounds = drawTaskBox(task);
     await moveActor(token, actor, bounds.right + 1, bounds.bottom + 1, .25); guard(token);
     actor.press = 1; drawActor(actor);
-    const place = (size, lh) => { el.style.fontSize = size + "px"; el.style.lineHeight = lh + "px"; bounds = glyphRect(task); putBox(parts, bounds); return bounds; };
+    const place = (size, lh) => {
+      el.style.fontSize = size + "px"; el.style.lineHeight = lh + "px";
+      task.boxP = 1;
+      return drawTaskBox(task);
+    };
     const overSize = finalSize * 1.055, overLH = finalLH * 1.055;
     await tween(.62, p => {
       const size = draftSize + (overSize - draftSize) * p;
       const lh = draftLH + (overLH - draftLH) * p;
-      const r = place(size, lh); actor.x = r.right; actor.y = r.bottom; drawActor(actor);
+      const r = place(size, lh);
+      actor.x = r.right; actor.y = r.bottom; drawActor(actor);
     }, token, easeInOut);
     guard(token); await sleep(.09, token); guard(token);
     await tween(.28, p => {
@@ -918,23 +978,30 @@
       actor.x = r.right; actor.y = r.bottom; drawActor(actor);
     }, token, easeOut);
     guard(token); await sleep(.1, token); guard(token);
-    const settled = place(finalSize, finalLH);
-    await moveActor(token, actor, settled.left + Math.min(settled.width * .32, 150), settled.top + settled.height * .55, .25); guard(token);
+    place(finalSize, finalLH);
+    let live = drawTaskBox(task);
+    const relX = Math.min(live.width * .32, 150), relY = live.height * .55;
+    await moveActor(token, actor, live.left + relX, live.top + relY, .25); guard(token);
+    live = drawTaskBox(task);
+    actor.x = live.left + relX; actor.y = live.top + relY; drawActor(actor);
     setTool(actor, "arrow"); actor.press = 1; drawActor(actor);
-    const baseX = actor.x, baseY = actor.y, offX = 32, offY = 9;
+    const offX = 32, offY = 9;
     await tween(.3, p => {
       el.style.transform = "translate3d(" + (offX * p) + "px," + (offY * p) + "px,0)";
-      putBox(parts, { left: settled.left + offX * p, top: settled.top + offY * p, width: settled.width, height: settled.height });
-      actor.x = baseX + offX * p; actor.y = baseY + offY * p; drawActor(actor);
+      const r = drawTaskBox(task);
+      actor.x = r.left + relX; actor.y = r.top + relY; drawActor(actor);
     }, token, easeOut);
     guard(token); await sleep(.08, token); guard(token);
     await tween(.26, p => {
       const dx = offX * (1 - p), dy = offY * (1 - p);
       el.style.transform = "translate3d(" + dx + "px," + dy + "px,0)";
-      putBox(parts, { left: settled.left + dx, top: settled.top + dy, width: settled.width, height: settled.height });
-      actor.x = baseX + dx; actor.y = baseY + dy; drawActor(actor);
+      const r = drawTaskBox(task);
+      actor.x = r.left + relX; actor.y = r.top + relY; drawActor(actor);
     }, token, easeInOut);
-    guard(token); el.style.transform = ""; putBox(parts, settled); actor.press = 0; drawActor(actor);
+    guard(token);
+    el.style.transform = "";
+    live = drawTaskBox(task);
+    actor.x = live.left + relX; actor.y = live.top + relY; actor.press = 0; drawActor(actor);
     await sleep(.18, token); guard(token);
     await tween(.18, p => { parts.box.style.opacity = String(1 - p); }, token);
   }
@@ -1174,6 +1241,7 @@
       const unit = unitEl && unitByEl.get(unitEl);
       if (!unit) continue;
       task.unit = unit; task.state = "pending"; task.slot = -1; task.nodes = new Set(); task.animations = new Set(); task.settled = false;
+      task.box = null; task.boxP = 0; task.caret = null; task.typeActor = null; task.shown = 0;
       task.role = isDisplayHeading(task.el) ? "heading" : "text";
       candidateByEl.set(task.el, task);
       unit.remaining++;
