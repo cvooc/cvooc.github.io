@@ -419,10 +419,17 @@ tbody tr:hover { background: var(--accent-soft); }
   width: clamp(8rem, 14vw, 11.5rem);
   height: clamp(8rem, 14vw, 11.5rem);
   margin: 0;
+  overflow: hidden;
+  line-height: 0;
   border-radius: 50%;
   background: var(--bg-soft);
   box-shadow: 0 0 0 6px var(--surface), 0 28px 60px -28px rgba(0, 0, 0, .45);
   transition: transform .6s var(--ease), box-shadow .6s var(--ease);
+}
+.hero .avatar > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 .hero .avatar:hover {
   transform: scale(1.04) rotate(-2deg);

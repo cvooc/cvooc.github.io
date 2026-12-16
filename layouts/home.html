@@ -3,6 +3,32 @@
        再给"事实行"和"亮点卡片"套上语义容器。文字内容一字不改；
        若日后标题被改导致切分失败，自动退回单栏渲染，不会丢内容。 */ -}}
 {{- $c := .Content -}}
+{{- /* 首页头像改由构建期内联：仍只维护 static 下的那一个 SVG 文件，换图无需改 JS。
+       只处理本地存在的 .svg；标记不可解析、文件缺失或含可执行内容时保留原 img 静态降级。 */ -}}
+{{- $avatarTag := "" -}}
+{{- range findRE `<img\b[^>]*\sclass=["'][^"']*\bavatar\b[^"']*["'][^>]*>` $c 1 -}}
+  {{- $avatarTag = . -}}
+{{- end -}}
+{{- $avatarMarkup := "" -}}
+{{- if $avatarTag -}}
+  {{- $avatarSrc := "" -}}
+  {{- range findRESubmatch `\ssrc=["']([^"']+)["']` $avatarTag 1 -}}
+    {{- $avatarSrc = index . 1 -}}
+  {{- end -}}
+  {{- $srcLower := lower $avatarSrc -}}
+  {{- if and $avatarSrc (not (or (strings.Contains $srcLower "://") (strings.HasPrefix $srcLower "//") (strings.HasPrefix $srcLower "data:"))) -}}
+    {{- $avatarRel := strings.TrimPrefix "/" (replaceRE `[?#].*$` "" $avatarSrc) -}}
+    {{- $avatarRel = path.Clean (strings.TrimPrefix "./" $avatarRel) -}}
+    {{- $avatarFile := path.Join "static" $avatarRel -}}
+    {{- if and (not (eq $avatarRel ".")) (not (strings.HasPrefix $avatarRel "../")) (strings.HasSuffix (lower $avatarFile) ".svg") (os.FileExists $avatarFile) -}}
+      {{- $avatarSvg := strings.TrimSpace (os.ReadFile $avatarFile) -}}
+      {{- if and (strings.Contains (lower $avatarSvg) "<svg") (not (findRE `(?i)<\s*(script|foreignobject)\b|\son[a-z]+\s*=|javascript:` $avatarSvg 1)) -}}
+        {{- $avatarMarkup = printf `<figure class="avatar" role="img" aria-label="avatar">%s</figure>` $avatarSvg -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if $avatarMarkup -}}{{- $c = replace $c $avatarTag $avatarMarkup 1 -}}{{- end -}}
 {{- $hero := $c -}}
 {{- $contact := "" -}}
 {{- $about := "" -}}

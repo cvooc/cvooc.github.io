@@ -18,6 +18,7 @@
   const HEADING_START = 18;
   const HEADING_DRAFT_RATIO = .72;
   const CANCEL = Symbol("cancel");
+  const AVATAR_DRAW_MS = 4200;
 
   const PALETTE = [
     "#3b6fd4", "#d34f4b", "#2b9468", "#c28a22", "#7757d6", "#c85da1",
@@ -77,6 +78,7 @@
   let layer = null, overlay = null, io = null, fontTimer = 0, resizeTimer = 0, serial = 0, lastWidth = innerWidth;
   let chrome = null, guideState = null, surfaces = [];
   let units = [], candidates = [], queue = [], swarm = null;
+  let avatar = null;
   const timers = new Set(), tweens = new Set(), actors = new Set(), tokens = new Set();
   const slots = new Array(SLOT_COUNT).fill(false);
   const unitByEl = new WeakMap();
@@ -511,10 +513,34 @@
     task.styleDirty = true;
   }
 
+  // The avatar is an optional enhancement: no module or traceable SVG keeps the original picture.
+  function startAvatar(unit) {
+    if (stopped || avatar) return;
+    const engine = globalThis.CvoocSvgDraw;
+    if (!engine || typeof engine.draw !== "function") return;
+    const svg = unit.el.querySelector(".avatar svg");
+    if (!svg) return;
+    try {
+      avatar = engine.draw(svg, { duration: AVATAR_DRAW_MS });
+    } catch (error) {
+      avatar = null;
+      console.warn("[cvooc-reveal]", error);
+    }
+  }
+
+  function finishAvatar() {
+    if (!avatar) return;
+    const drawing = avatar;
+    avatar = null;
+    try { drawing.finish(); }
+    catch (error) { console.warn("[cvooc-reveal]", error); }
+  }
+
   function revealUnit(unit) {
     if (!unit || unit.revealed) return;
     unit.revealed = true;
     unit.el.classList.remove("cv-rv-wait");
+    startAvatar(unit);
   }
 
   function taskNode(task, cls) {
@@ -1269,6 +1295,7 @@
   function stop() {
     if (stopped) return;
     stopped = true;
+    finishAvatar();
     if (rafId) cancelAnimationFrame(rafId);
     rafId = 0; running = false;
     clearTimeout(fontTimer); clearTimeout(resizeTimer);
