@@ -77,6 +77,7 @@
   let rafId = 0, prevNow = 0, clock = 0;
   let layer = null, overlay = null, io = null, fontTimer = 0, resizeTimer = 0, serial = 0, lastWidth = innerWidth;
   let chrome = null, guideState = null, surfaces = [];
+  let contentRoot = null, contentObserver = null;
   let units = [], candidates = [], queue = [], swarm = null;
   let avatar = null;
   const timers = new Set(), tweens = new Set(), actors = new Set(), tokens = new Set();
@@ -169,6 +170,7 @@
       // on the page. Re-read the live boxes and caret anchors after every frame's
       // tweens so none of the overlays is left at a pre-reflow position.
       syncTaskLayouts();
+      for (const surface of surfaces) if (surface.ghost) syncSurfaceGhost(surface);
       if (!stopped && (timers.size || tweens.size)) {
         rafId = requestAnimationFrame(frame);
       } else running = false;
@@ -332,7 +334,9 @@
   // Tag clouds are direct anchors in a flex container rather than semantic
   // list items. Each pill reveals as one task so its name and count share a
   // box and typing stream without changing the markup or click behaviour.
-  const BLOCK_SELECTOR = "h1,h2,h3,h4,p,li,figcaption,.tag-card";
+  // Memo metadata joins the same text stream while its article stays a card.
+  const BLOCK_SELECTOR = "h1,h2,h3,h4,p,li,figcaption,.tag-card,.memo-meta";
+  const SURFACE_SELECTOR = "div,article,aside,ul,ol,li,dl,blockquote";
 
   function addTextPiece(node, pieces, units) {
     const text = node.nodeValue, gs = [];
@@ -402,7 +406,12 @@
 
   function discoverTasks(root) {
     const found = [];
-    for (const el of root.querySelectorAll(BLOCK_SELECTOR)) {
+    const inScope = selector => {
+      const list = [...root.querySelectorAll(selector)];
+      if (root.nodeType === 1 && root.matches(selector)) list.unshift(root);
+      return list;
+    };
+    for (const el of inScope(BLOCK_SELECTOR)) {
       if (el.closest(SKIP_SELECTOR) || el.querySelector(BLOCK_SELECTOR)) continue;
       let targets = [el];
       if (el.tagName === "LI") {
@@ -419,7 +428,7 @@
         found.push({ el: target, kind: "text", pieces: data.pieces, units: data.units, total: data.units.length });
       }
     }
-    for (const el of root.querySelectorAll("pre")) {
+    for (const el of inScope("pre")) {
       if (el.closest("[data-cv-reveal='off'],#comments,[hidden],[aria-hidden='true'],button,script,style,noscript,textarea,select,kbd,samp,code")) continue;
       if (!isLaidOut(el)) continue;
       const data = codePieces(el);
@@ -427,7 +436,7 @@
       found.push({ el, kind: "code", pieces: data.pieces, units: data.units, total: data.units.length });
     }
     const textEls = found.map(t => t.el);
-    for (const el of root.querySelectorAll("img")) {
+    for (const el of inScope("img")) {
       if (el.closest(SKIP_SELECTOR) || !isLaidOut(el)) continue;
       if (textEls.some(t => t === el || t.contains(el))) continue;
       found.push({ el, kind: "image", pieces: [], units: [], total: 0 });
@@ -497,6 +506,24 @@
         placeCaret(task.typeActor, task.caret, rectOfUnit(task.units[shown - 1]));
       }
     }
+  }
+
+  // A card can be pushed down while a heading above it grows. Keep both the
+  // ghost outline and the pen attached to the card's live document rectangle.
+  function syncSurfaceGhost(surface) {
+    if (!surface.ghost) return null;
+    const r = docRect(surface.el.getBoundingClientRect());
+    const p = surface.ghostP;
+    const w = r.width * p, h = r.height * p;
+    surface.ghost.style.transform = "translate3d(" + r.left + "px," + r.top + "px,0)";
+    surface.ghost.style.width = w + "px"; surface.ghost.style.height = h + "px";
+    const dim = surface.ghost.firstChild;
+    if (dim) dim.textContent = Math.round(w) + " \u00d7 " + Math.round(h);
+    if (surface.actor && p > 0) {
+      surface.actor.x = r.left + w; surface.actor.y = r.top + h;
+      drawActor(surface.actor);
+    }
+    return r;
   }
 
   function restoreTaskStyle(task) {
@@ -852,22 +879,30 @@
     return /,\s*0(?:\.0+)?\s*\)\s*$/.test(value) || /\/\s*(?:0(?:\.0+)?|0?\.0+)\s*\)\s*$/.test(value);
   }
 
-  function collectSurfaces(root) {
-    const candidatesForSurface = [];
-    for (const el of root.querySelectorAll("div,article,aside,ul,ol,li,dl,blockquote")) {
-      if (unitByEl.has(el) || el.closest(SKIP_SELECTOR)) continue;
-      const cs = getComputedStyle(el);
-      if (!(parseFloat(cs.borderTopLeftRadius) >= 8)) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width < 140 || r.height < 56) continue;
-      if (isTransparentColor(cs.backgroundColor) && cs.backgroundImage === "none" && cs.boxShadow === "none") continue;
-      const kids = candidates.filter(t => el.contains(t.el) && t.el !== el);
-      if (!kids.length) continue;
-      const skin = {
+  function describeSurface(el) {
+    const cs = getComputedStyle(el);
+    if (!(parseFloat(cs.borderTopLeftRadius) >= 8)) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width < 140 || r.height < 56) return null;
+    if (isTransparentColor(cs.backgroundColor) && cs.backgroundImage === "none" && cs.boxShadow === "none") return null;
+    return {
+      r,
+      skin: {
         backgroundColor: cs.backgroundColor, borderTopWidth: cs.borderTopWidth,
         borderTopColor: cs.borderTopColor, borderTopLeftRadius: cs.borderTopLeftRadius, boxShadow: cs.boxShadow
-      };
-      candidatesForSurface.push({ el, r, skin, tasks: kids, actors: new Set(), started: false, done: false, ghost: null, token: null });
+      }
+    };
+  }
+
+  function collectSurfaces(root) {
+    const candidatesForSurface = [];
+    for (const el of root.querySelectorAll(SURFACE_SELECTOR)) {
+      if (unitByEl.has(el) || el.closest(SKIP_SELECTOR)) continue;
+      const info = describeSurface(el);
+      if (!info) continue;
+      const kids = candidates.filter(t => el.contains(t.el) && t.el !== el);
+      if (!kids.length) continue;
+      candidatesForSurface.push({ el, r: info.r, skin: info.skin, tasks: kids, actors: new Set(), started: false, done: false, ghost: null, token: null });
     }
     return candidatesForSurface;
   }
@@ -879,36 +914,98 @@
       for (const s of surfaces) if (s.el.contains(task.el) && (!nearest || nearest.el.contains(s.el))) nearest = s;
       task.blocker = nearest || null;
     }
+    surfaces = surfaces.filter(s => s.tasks.some(t => t.blocker === s));
     for (const s of surfaces) {
-      if (!s.tasks.some(t => t.blocker === s)) continue;
       s.el.classList.add("cv-rv-surface-pending");
       surfaceByEl.set(s.el, s);
     }
-    surfaces = surfaces.filter(s => s.tasks.some(t => t.blocker === s));
+  }
+
+  function findOrCreateSurface(task) {
+    for (let el = task.el.parentElement; el && el !== contentRoot && el !== doc.body; el = el.parentElement) {
+      if (!el.matches(SURFACE_SELECTOR) || unitByEl.has(el) || el.closest(SKIP_SELECTOR)) continue;
+      let surface = surfaceByEl.get(el);
+      if (!surface) {
+        const info = describeSurface(el);
+        if (!info) continue;
+        surface = { el, r: info.r, skin: info.skin, tasks: [], actors: new Set(), started: false, done: false, ghost: null, token: null };
+        surfaces.push(surface);
+        surfaceByEl.set(el, surface);
+      }
+      return surface;
+    }
+    return null;
+  }
+
+  function registerTask(task, unit) {
+    task.unit = unit; task.state = "pending"; task.slot = -1; task.nodes = new Set(); task.animations = new Set(); task.settled = false;
+    task.box = null; task.boxP = 0; task.caret = null; task.typeActor = null; task.shown = 0;
+    task.role = isDisplayHeading(task.el) ? "heading" : "text";
+    candidateByEl.set(task.el, task);
+    unit.remaining++;
+    unit.el.classList.add("cv-rv-unit");
+    candidates.push(task);
+    task.el.classList.add("cv-rv-pending");
+  }
+
+  function unitForTask(el) {
+    let unit = null;
+    for (const u of units) {
+      if (!u.el.contains(el)) continue;
+      if (!unit || u.el.contains(unit.el)) unit = u;
+    }
+    if (unit) return unit;
+    const parent = el.closest("section") || contentRoot;
+    unit = { el: parent, order: units.length, remaining: 0, revealed: true };
+    units.push(unit); unitByEl.set(parent, unit);
+    return unit;
+  }
+
+  function ingestContent(root) {
+    if (stopped || !initialized || !root) return;
+    const fresh = [];
+    for (const task of discoverTasks(root)) {
+      if (candidateByEl.has(task.el)) continue;
+      registerTask(task, unitForTask(task.el));
+      fresh.push(task);
+    }
+    if (!fresh.length) return;
+    for (const task of fresh) {
+      const surface = findOrCreateSurface(task);
+      task.blocker = surface;
+      if (surface) {
+        surface.tasks.push(task);
+        if (!surface.done) surface.el.classList.add("cv-rv-surface-pending");
+      }
+      if (io) io.observe(task.el);
+    }
+    if (io) refreshGuides();
   }
 
   async function drawSurface(surface) {
     const token = makeToken(); surface.token = token; const owner = surface;
-    const r = docRect(surface.el.getBoundingClientRect());
     const cs = surface.skin;
     const ghost = doc.createElement("div"); surface.ghost = ghost; ghost.className = "cv-rv-card";
-    ghost.style.setProperty("--c", "#1686e8"); ghost.style.transform = "translate3d(" + r.left + "px," + r.top + "px,0)";
+    ghost.style.setProperty("--c", "#1686e8");
     ghost.style.width = "0px"; ghost.style.height = "0px";
     ghost.style.background = "rgba(13,153,255,.07)"; ghost.style.border = "1.4px solid #1686e8"; ghost.style.borderRadius = "2px";
     ghost.innerHTML = '<b class="cv-rv-dim">0 × 0</b>';
     overlayNode(ghost);
+    surface.ghostP = 0; surface.actor = null;
     try {
-      const actor = createActor(owner, ...edgeStart(r.left, r.top), "cross");
-      await moveActor(token, actor, r.left, r.top, .28); guard(token);
+      const start = syncSurfaceGhost(surface) || docRect(surface.el.getBoundingClientRect());
+      const actor = createActor(owner, ...edgeStart(start.left, start.top), "cross");
+      surface.actor = actor;
+      await moveActor(token, actor, start.left, start.top, .28); guard(token);
+      const arrived = syncSurfaceGhost(surface) || start;
+      actor.x = arrived.left; actor.y = arrived.top;
       actor.press = 1; drawActor(actor);
-      const dur = clamp(.36 + Math.sqrt(r.width * r.height) * .0015, .44, .72);
+      const dur = clamp(.36 + Math.sqrt(start.width * start.height) * .0015, .44, .72);
       await tween(dur, p => {
-        const w = r.width * p, h = r.height * p;
-        ghost.style.width = w + "px"; ghost.style.height = h + "px";
-        ghost.firstChild.textContent = Math.round(w) + " × " + Math.round(h);
-        actor.x = r.left + w; actor.y = r.top + h; drawActor(actor);
+        surface.ghostP = p;
+        syncSurfaceGhost(surface);
       }, token, easeInOut);
-      guard(token);
+      guard(token); surface.ghostP = 1; syncSurfaceGhost(surface);
       await sleep(.2, token); guard(token);
       setTool(actor, "arrow");
       ghost.style.transition = "background-color .22s ease, border-color .22s ease, border-width .22s ease, border-radius .22s ease, box-shadow .22s ease";
@@ -932,6 +1029,7 @@
       cancelToken(token);
       if (!surface.done) { surface.done = true; if (!stopped) releaseSurface(surface); }
       for (const a of [...owner.actors]) removeActor(a);
+      surface.ghostP = 0; surface.actor = null;
     }
   }
 
@@ -1269,13 +1367,7 @@
       const unitEl = task.el.closest(".cv-rv-unit");
       const unit = unitEl && unitByEl.get(unitEl);
       if (!unit) continue;
-      task.unit = unit; task.state = "pending"; task.slot = -1; task.nodes = new Set(); task.animations = new Set(); task.settled = false;
-      task.box = null; task.boxP = 0; task.caret = null; task.typeActor = null; task.shown = 0;
-      task.role = isDisplayHeading(task.el) ? "heading" : "text";
-      candidateByEl.set(task.el, task);
-      unit.remaining++;
-      candidates.push(task);
-      task.el.classList.add("cv-rv-pending");
+      registerTask(task, unit);
     }
     startSurfaces(root);
     html.classList.add("cv-rv-ready");
@@ -1284,6 +1376,14 @@
     addEventListener("scroll", onScroll, { passive: true });
     doc.addEventListener("visibilitychange", onVisibility);
     if (!candidates.length) { stop(); return; }
+    contentRoot = root;
+    contentObserver = new MutationObserver(records => {
+      if (stopped || !initialized) return;
+      const added = new Set();
+      for (const record of records) for (const node of record.addedNodes) if (node.nodeType === 1) added.add(node);
+      for (const node of added) if (node.isConnected) ingestContent(node);
+    });
+    contentObserver.observe(contentRoot, { childList: true, subtree: true });
     const fontReady = doc.fonts && doc.fonts.ready ? Promise.resolve(doc.fonts.ready).catch(() => {}) : Promise.resolve();
     Promise.race([fontReady, new Promise(resolve => { fontTimer = setTimeout(resolve, FONT_WAIT); })]).then(() => {
       if (stopped) return;
@@ -1296,6 +1396,8 @@
     if (stopped) return;
     stopped = true;
     finishAvatar();
+    if (contentObserver) { contentObserver.disconnect(); contentObserver = null; }
+    contentRoot = null;
     if (rafId) cancelAnimationFrame(rafId);
     rafId = 0; running = false;
     clearTimeout(fontTimer); clearTimeout(resizeTimer);
