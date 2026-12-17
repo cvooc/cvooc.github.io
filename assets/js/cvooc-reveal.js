@@ -90,6 +90,10 @@
   const easeOut = p => 1 - Math.pow(1 - p, 3);
   const easeInOut = p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  // Per-load variation keeps workers from moving in lockstep. Keep ranges
+  // bounded so a slow pass still settles promptly and pool limits hold.
+  const between = (min, max) => min + Math.random() * (max - min);
+  const pace = (seconds, spread = .18) => seconds * between(1 - spread, 1 + spread);
   const guard = token => { if (stopped || token.dead) throw CANCEL; };
 
   function makeToken() {
@@ -244,6 +248,7 @@
     const n = serial++;
     const a = {
       owner, x, y, shape, ox: 9, oy: 9, angle: 0, targetAngle: 0, press: 0,
+      tempo: between(.74, 1.34),
       phase: "", exitTok: null, removed: false,
       color: PALETTE[n % PALETTE.length], name: NAMES[n % NAMES.length]
     };
@@ -275,11 +280,11 @@
     const sx = a.x, sy = a.y, dx = x - sx, dy = y - sy, dist = Math.hypot(dx, dy);
     if (dist < .5) { a.x = x; a.y = y; drawActor(a); return; }
     if (duration == null) duration = clamp(.16 + Math.sqrt(dist) * .016, .2, .7);
-    if (bend == null) bend = (Math.random() < .5 ? -1 : 1) * (.04 + Math.random() * .09) * Math.min(dist, 650);
+    if (bend == null) bend = (Math.random() < .5 ? -1 : 1) * (.045 + Math.random() * .13) * Math.min(dist, 650);
     const nx = -dy / dist, ny = dx / dist;
     const cx = (sx + x) / 2 + nx * bend, cy = (sy + y) / 2 + ny * bend;
     if (a.shape === "arrow") a.targetAngle = Math.atan2(dy, dx) * 180 / Math.PI + 90;
-    await tween(duration, p => {
+    await tween(Math.max(.055, duration / (a.tempo || 1)), p => {
       const q = 1 - p;
       a.x = q * q * sx + 2 * q * p * cx + p * p * x;
       a.y = q * q * sy + 2 * q * p * cy + p * p * y;
@@ -319,12 +324,17 @@
   function edgeStart(tx, ty) {
     const W = innerWidth, H = innerHeight, ox = scrollX, oy = scrollY;
     const x = tx - ox, y = ty - oy;
-    const d = [x, W - x, y, H - y];
-    const side = d.indexOf(Math.min(...d));
-    if (side === 0) return [ox - 28, oy + clamp(y + (Math.random() - .5) * 80, 16, H - 16)];
-    if (side === 1) return [ox + W + 28, oy + clamp(y + (Math.random() - .5) * 80, 16, H - 16)];
-    if (side === 2) return [ox + clamp(x + (Math.random() - .5) * 100, 16, W - 16), oy - 28];
-    return [ox + clamp(x + (Math.random() - .5) * 100, 16, W - 16), oy + H + 28];
+    const d = [Math.max(0, x), Math.max(0, W - x), Math.max(0, y), Math.max(0, H - y)];
+    // Prefer the nearest edge but let neighbouring approaches compete, so
+    // equally positioned rows do not always receive cursors from one side.
+    const weights = d.map(v => Math.exp(-v / Math.max(180, Math.min(W, H) * .48)));
+    let pick = Math.random() * weights.reduce((sum, v) => sum + v, 0), side = 0;
+    while (side < 3 && pick > weights[side]) { pick -= weights[side]; side++; }
+    const inset = between(22, 64), sx = between(-.18, .18) * W, sy = between(-.2, .2) * H;
+    if (side === 0) return [ox - inset, oy + clamp(y + sy, 16, H - 16)];
+    if (side === 1) return [ox + W + inset, oy + clamp(y + sy, 16, H - 16)];
+    if (side === 2) return [ox + clamp(x + sx, 16, W - 16), oy - inset];
+    return [ox + clamp(x + sx, 16, W - 16), oy + H + inset];
   }
 
   let segmenter = null;
@@ -617,7 +627,7 @@
     task.caret = caret; task.typeActor = actor; task.shown = 1;
     applyMask(task, 1);
     placeCaret(actor, caret, rectOfUnit(task.units[0]));
-    const duration = clamp(.9 + task.total * .028, .9, 2.4) * (.9 + Math.random() * .2);
+    const duration = clamp((.9 + task.total * .028) * between(.78, 1.24) / Math.sqrt(actor.tempo || 1), .72, 3.05);
     return tween(duration, p => {
       const count = Math.min(task.total, Math.max(1, Math.ceil(p * task.total)));
       if (count === task.shown) return;
@@ -639,8 +649,8 @@
     return parts;
   }
 
-  function growBox(token, task) {
-    return tween(.34, p => {
+  function growBox(token, task, actor) {
+    return tween(pace(.34, .2) / Math.sqrt(actor?.tempo || 1), p => {
       task.boxP = p; drawTaskBox(task);
     }, token, easeOut).then(() => {
       if (!task.box) return;
@@ -650,6 +660,10 @@
 
   async function paintTask(token, actor, task) {
     guard(token);
+    // Workers pause for different amounts before taking their next box. The
+    // actor is already off-screen for its first task, so this also staggers
+    // first entries instead of releasing every cursor at once.
+    await sleep(between(.02, .58) / (actor.tempo || 1), token); guard(token);
     if (task.role === "heading") return paintHeading(token, actor, task);
     const el = task.el;
     const textual = task.kind !== "image";
@@ -671,12 +685,12 @@
       const caret = taskNode(task, "cv-rv-caret");
       caret.style.setProperty("--c", actor.color);
       const parts = makeBox(task);
-      const growth = growBox(token, task);
+      const growth = growBox(token, task, actor);
       const typing = typeTask(token, actor, task, caret);
       await Promise.all([growth, typing]);
       guard(token);
       applyMask(task, task.total);
-      await tween(.16, p => { parts.box.style.opacity = String(1 - p); }, token);
+      await tween(pace(.16, .22), p => { parts.box.style.opacity = String(1 - p); }, token);
     } else {
       if (el.animate) {
         try {
@@ -687,9 +701,9 @@
       revealUnit(task.unit);
       el.classList.remove("cv-rv-pending");
       const parts = makeBox(task);
-      await Promise.all([growBox(token, task), tween(.68, () => {}, token)]);
+      await Promise.all([growBox(token, task, actor), tween(pace(.68, .22) / Math.sqrt(actor.tempo || 1), () => {}, token)]);
       guard(token);
-      await tween(.16, p => { parts.box.style.opacity = String(1 - p); }, token);
+      await tween(pace(.16, .22), p => { parts.box.style.opacity = String(1 - p); }, token);
     }
   }
 
@@ -729,6 +743,7 @@
     ch.restores.clear();
     for (const n of ch.nodes) n.remove();
     ch.nodes.clear();
+    dropOverlay();
     cancelToken(ch.token);
     for (const a of [...ch.actors]) removeActor(a);
     if (chrome === ch) chrome = null;
@@ -750,13 +765,13 @@
     await moveActor(token, actor, ir.left, hr.top + hr.height - 1.5, .22);
     guard(token);
     actor.press = 1; drawActor(actor); actor.press = 0;
-    await tween(.48, p => {
+    await tween(pace(.48, .2) / Math.sqrt(actor.tempo || 1), p => {
       const w = ir.width * p;
       rule.style.width = w + "px";
       actor.x = ir.left + w; actor.y = hr.top + hr.height - 1.5; drawActor(actor);
     }, token, easeInOut);
     guard(token);
-    await sleep(.06, token); guard(token);
+    await sleep(pace(.06, .36), token); guard(token);
     for (const pill of ch.pills) {
       const r = pill.rect;
       const ghost = doc.createElement("div");
@@ -767,23 +782,24 @@
       overlayNode(ghost); ch.nodes.add(ghost);
       await moveActor(token, actor, r.left, r.top, .2); guard(token);
       setTool(actor, "cross"); actor.press = 1; drawActor(actor);
-      await tween(.44, p => {
+      await tween(pace(.44, .2) / Math.sqrt(actor.tempo || 1), p => {
         const w = r.width * p, h = r.height * p;
         ghost.style.width = w + "px"; ghost.style.height = h + "px";
         actor.x = r.left + w; actor.y = r.top + h; drawActor(actor);
       }, token, easeInOut);
       guard(token);
-      await sleep(.09, token); guard(token);
-      ghost.remove(); ch.nodes.delete(ghost);
+      await sleep(pace(.09, .34), token); guard(token);
+      ghost.remove(); ch.nodes.delete(ghost); dropOverlay();
       restoreChromeElement(ch, pill.anchor);
       setTool(actor, "arrow");
     }
-    if (ch.pills.length) await sleep(.08, token);
+    if (ch.pills.length) await sleep(pace(.08, .34), token);
   }
 
   async function typeChromeLabel(ch, actor, label) {
     const token = ch.token;
     guard(token);
+    await sleep(between(.03, .46), token); guard(token);
     await moveActor(token, actor, label.rect.left - 12, label.rect.top + label.rect.height * .55, .3);
     guard(token);
     setTool(actor, "ibeam"); actor.press = 1; drawActor(actor);
@@ -796,7 +812,7 @@
     });
     overlayNode(node); ch.nodes.add(node);
     const chars = Array.from(label.text); let shown = -1;
-    const duration = clamp(.5 + chars.length * .055, .62, 1.45);
+    const duration = clamp((.5 + chars.length * .055) * between(.8, 1.22) / Math.sqrt(actor.tempo || 1), .5, 1.8);
     await tween(duration, p => {
       const count = Math.min(chars.length, Math.max(1, Math.ceil(p * chars.length)));
       if (count === shown) return;
@@ -811,7 +827,7 @@
     }, token);
     guard(token);
     await sleep(.07, token); guard(token);
-    node.remove(); ch.nodes.delete(node);
+    node.remove(); ch.nodes.delete(node); dropOverlay();
     for (const el of label.els) restoreChromeElement(ch, el);
     actor.press = 0; drawActor(actor);
   }
@@ -819,7 +835,7 @@
   async function runChrome(ch) {
     const token = ch.token;
     try {
-      await sleep(.05, token); guard(token);
+      await sleep(between(.025, .1), token); guard(token);
       const frame = createActor(ch, ...edgeStart(ch.header.getBoundingClientRect().left + 80, ch.header.getBoundingClientRect().top + 30), "arrow");
       await Promise.all([drawChromeFrame(ch, frame), ...ch.labels.map((label, i) => {
         const r = label.rect; const p = edgeStart(r.left + r.width * .5, r.top + r.height * .5);
@@ -830,7 +846,7 @@
       await leaveAsync(frame);
       const typers = [...ch.actors].filter(a => a !== frame);
       for (const a of typers) leaveAsync(a);
-      await sleep(.42, token);
+      await sleep(pace(.42, .22), token);
     } catch (error) {
       if (error !== CANCEL && !stopped) console.warn("[cvooc-reveal]", error);
     } finally {
@@ -985,14 +1001,17 @@
   async function drawSurface(surface) {
     const token = makeToken(); surface.token = token; const owner = surface;
     const cs = surface.skin;
-    const ghost = doc.createElement("div"); surface.ghost = ghost; ghost.className = "cv-rv-card";
-    ghost.style.setProperty("--c", "#1686e8");
-    ghost.style.width = "0px"; ghost.style.height = "0px";
-    ghost.style.background = "rgba(13,153,255,.07)"; ghost.style.border = "1.4px solid #1686e8"; ghost.style.borderRadius = "2px";
-    ghost.innerHTML = '<b class="cv-rv-dim">0 × 0</b>';
-    overlayNode(ghost);
     surface.ghostP = 0; surface.actor = null;
     try {
+      guard(token);
+      // Cards on the same screen start their outlines at different moments.
+      await sleep(between(.04, .6), token); guard(token);
+      const ghost = doc.createElement("div"); surface.ghost = ghost; ghost.className = "cv-rv-card";
+      ghost.style.setProperty("--c", "#1686e8");
+      ghost.style.width = "0px"; ghost.style.height = "0px";
+      ghost.style.background = "rgba(13,153,255,.07)"; ghost.style.border = "1.4px solid #1686e8"; ghost.style.borderRadius = "2px";
+      ghost.innerHTML = '<b class="cv-rv-dim">0 × 0</b>';
+      overlayNode(ghost);
       const start = syncSurfaceGhost(surface) || docRect(surface.el.getBoundingClientRect());
       const actor = createActor(owner, ...edgeStart(start.left, start.top), "cross");
       surface.actor = actor;
@@ -1000,23 +1019,23 @@
       const arrived = syncSurfaceGhost(surface) || start;
       actor.x = arrived.left; actor.y = arrived.top;
       actor.press = 1; drawActor(actor);
-      const dur = clamp(.36 + Math.sqrt(start.width * start.height) * .0015, .44, .72);
+      const dur = clamp(.36 + Math.sqrt(start.width * start.height) * .0015, .44, .72) * between(.82, 1.2) / Math.sqrt(actor.tempo || 1);
       await tween(dur, p => {
         surface.ghostP = p;
         syncSurfaceGhost(surface);
       }, token, easeInOut);
       guard(token); surface.ghostP = 1; syncSurfaceGhost(surface);
-      await sleep(.2, token); guard(token);
+      await sleep(between(.13, .29), token); guard(token);
       setTool(actor, "arrow");
       ghost.style.transition = "background-color .22s ease, border-color .22s ease, border-width .22s ease, border-radius .22s ease, box-shadow .22s ease";
       ghost.style.backgroundColor = cs.backgroundColor;
       ghost.style.borderWidth = cs.borderTopWidth; ghost.style.borderColor = cs.borderTopColor;
       ghost.style.borderRadius = cs.borderTopLeftRadius; ghost.style.boxShadow = cs.boxShadow;
-      await sleep(.25, token); guard(token);
+      await sleep(between(.18, .32), token); guard(token);
       surface.el.classList.remove("cv-rv-surface-pending");
-      await tween(.22, p => { ghost.style.opacity = String(1 - p); }, token);
+      await tween(between(.17, .27), p => { ghost.style.opacity = String(1 - p); }, token);
       guard(token);
-      if (surface.ghost) { surface.ghost.remove(); surface.ghost = null; }
+      if (surface.ghost) { surface.ghost.remove(); surface.ghost = null; dropOverlay(); }
       // Keep the children behind the surface until its ghost has fully gone.
       surface.done = true;
       releaseSurface(surface);
@@ -1024,7 +1043,7 @@
     } catch (error) {
       if (error !== CANCEL && !stopped) console.warn("[cvooc-reveal]", error);
     } finally {
-      if (surface.ghost) { surface.ghost.remove(); surface.ghost = null; }
+      if (surface.ghost) { surface.ghost.remove(); surface.ghost = null; dropOverlay(); }
       surface.el.classList.remove("cv-rv-surface-pending");
       cancelToken(token);
       if (!surface.done) { surface.done = true; if (!stopped) releaseSurface(surface); }
@@ -1046,7 +1065,7 @@
       if (task.blocker !== surface || task.state !== "held") continue;
       task.state = "queued"; queue.push(task); added = true;
     }
-    if (added) ensureSwarm();
+    if (added) { shuffleQueue(); ensureSwarm(); }
   }
 
   async function paintHeading(token, actor, task) {
@@ -1068,10 +1087,11 @@
     el.style.fontSize = draftSize + "px"; el.style.lineHeight = draftLH + "px"; el.style.minHeight = origRect.height + "px";
     revealUnit(task.unit); el.classList.remove("cv-rv-pending");
     const draft = glyphRect(task);
+    const headingTempo = Math.sqrt(actor.tempo || 1);
     await moveActor(token, actor, draft.left, draft.top, .26); guard(token);
     setTool(actor, "cross"); actor.press = 1; drawActor(actor);
     const parts = makeBox(task);
-    await tween(.28, p => {
+    await tween(pace(.28, .2) / headingTempo, p => {
       task.boxP = p;
       const r = drawTaskBox(task);
       actor.x = r.right; actor.y = r.bottom; drawActor(actor);
@@ -1082,7 +1102,7 @@
     await typeTask(token, actor, task, caret); guard(token);
     task.caret = null; task.typeActor = null;
     caret.remove(); applyMask(task, task.total);
-    await sleep(.12, token); guard(token);
+    await sleep(between(.07, .19), token); guard(token);
     setTool(actor, "measure");
     let bounds = drawTaskBox(task);
     await moveActor(token, actor, bounds.right + 1, bounds.bottom + 1, .25); guard(token);
@@ -1093,18 +1113,18 @@
       return drawTaskBox(task);
     };
     const overSize = finalSize * 1.055, overLH = finalLH * 1.055;
-    await tween(.62, p => {
+    await tween(pace(.62, .22) / headingTempo, p => {
       const size = draftSize + (overSize - draftSize) * p;
       const lh = draftLH + (overLH - draftLH) * p;
       const r = place(size, lh);
       actor.x = r.right; actor.y = r.bottom; drawActor(actor);
     }, token, easeInOut);
-    guard(token); await sleep(.09, token); guard(token);
-    await tween(.28, p => {
+    guard(token); await sleep(between(.05, .14), token); guard(token);
+    await tween(pace(.28, .22) / headingTempo, p => {
       const r = place(overSize + (finalSize - overSize) * p, overLH + (finalLH - overLH) * p);
       actor.x = r.right; actor.y = r.bottom; drawActor(actor);
     }, token, easeOut);
-    guard(token); await sleep(.1, token); guard(token);
+    guard(token); await sleep(between(.055, .16), token); guard(token);
     place(finalSize, finalLH);
     let live = drawTaskBox(task);
     const relX = Math.min(live.width * .32, 150), relY = live.height * .55;
@@ -1113,13 +1133,13 @@
     actor.x = live.left + relX; actor.y = live.top + relY; drawActor(actor);
     setTool(actor, "arrow"); actor.press = 1; drawActor(actor);
     const offX = 32, offY = 9;
-    await tween(.3, p => {
+    await tween(pace(.3, .2) / headingTempo, p => {
       el.style.transform = "translate3d(" + (offX * p) + "px," + (offY * p) + "px,0)";
       const r = drawTaskBox(task);
       actor.x = r.left + relX; actor.y = r.top + relY; drawActor(actor);
     }, token, easeOut);
-    guard(token); await sleep(.08, token); guard(token);
-    await tween(.26, p => {
+    guard(token); await sleep(between(.045, .125), token); guard(token);
+    await tween(pace(.26, .22) / headingTempo, p => {
       const dx = offX * (1 - p), dy = offY * (1 - p);
       el.style.transform = "translate3d(" + dx + "px," + dy + "px,0)";
       const r = drawTaskBox(task);
@@ -1129,8 +1149,8 @@
     el.style.transform = "";
     live = drawTaskBox(task);
     actor.x = live.left + relX; actor.y = live.top + relY; actor.press = 0; drawActor(actor);
-    await sleep(.18, token); guard(token);
-    await tween(.18, p => { parts.box.style.opacity = String(1 - p); }, token);
+    await sleep(between(.11, .25), token); guard(token);
+    await tween(between(.13, .24), p => { parts.box.style.opacity = String(1 - p); }, token);
   }
 
   function guideNode(group, horizontal) {
@@ -1144,6 +1164,7 @@
     cancelToken(group.token);
     for (const n of group.nodes || []) n.remove();
     group.nodes = new Set();
+    dropOverlay();
     for (const a of [...(group.actors || [])]) removeActor(a);
   }
 
@@ -1156,21 +1177,23 @@
     for (const n of [left, right]) { n.style.height = "0px"; n.style.transform = "translate3d(" + (n === left ? r.left : r.right) + "px," + r.top + "px,0)"; }
     top.style.transform = "translate3d(" + r.right + "px," + r.top + "px,0)"; top.style.width = "0px";
     const draw = async (line, axis, a, x, y, ex, ey) => {
+      await sleep(between(0, .16), group.token); guard(group.token);
       await moveActor(group.token, a, x, y, .28); guard(group.token);
       a.press = 1; drawActor(a); line.style.opacity = "1";
       const dist = Math.hypot(ex - x, ey - y);
-      const dur = clamp(.3 + Math.sqrt(dist) * .012, .34, .82);
+      const dur = clamp(.3 + Math.sqrt(dist) * .012, .34, .82) * between(.8, 1.25) / Math.sqrt(a.tempo || 1);
       await tween(dur, p => {
         if (axis === "v") { line.style.height = (r.height * p) + "px"; a.x = x; a.y = y + r.height * p; }
         else { const xx = x + (ex - x) * p; line.style.width = (r.width * p) + "px"; line.style.transform = "translate3d(" + xx + "px," + y + "px,0)"; a.x = xx; a.y = y; }
         drawActor(a);
       }, group.token, easeInOut);
       guard(group.token);
-      await sleep(.08, group.token); guard(group.token);
+      await sleep(pace(.08, .35), group.token); guard(group.token);
       a.press = 0; drawActor(a); leaveAsync(a);
     };
     const mk = (tx, ty, shape) => createActor(group, ...edgeStart(tx, ty), shape);
     try {
+      await sleep(between(0, .1), group.token); guard(group.token);
       await Promise.all([
         draw(left, "v", mk(r.left, r.top + 80, "ns"), r.left, r.top, r.left, r.top + r.height),
         draw(right, "v", mk(r.right, r.top + 80, "ns"), r.right, r.top, r.right, r.top + r.height),
@@ -1189,7 +1212,7 @@
   async function fadeGuideGroup(group) {
     if (!group) return;
     const token = makeToken();
-    try { await tween(.24, p => { for (const n of group.nodes) n.style.opacity = String(1 - p); }, token); }
+    try { await tween(between(.2, .3), p => { for (const n of group.nodes) n.style.opacity = String(1 - p); }, token); }
     catch (_) {}
     cancelToken(token); destroyGuideGroup(group);
   }
@@ -1210,7 +1233,7 @@
         const group = await createGuideGroup(want);
         if (!group) break;
         if (stopped || guideState !== gs) { destroyGuideGroup(group); break; }
-        if (gs.want !== want) { destroyGuideGroup(group); continue; }
+        if (gs.want !== want) { await fadeGuideGroup(group); continue; }
         gs.active = group;
         break;
       }
@@ -1264,6 +1287,15 @@
     }
   }
 
+  // Assign queued work in a fresh order per load/visibility wave instead of
+  // letting document order make the same rows activate first every time.
+  function shuffleQueue() {
+    for (let i = queue.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [queue[i], queue[j]] = [queue[j], queue[i]];
+    }
+  }
+
   function ensureSwarm() {
     if (stopped || !queue.length) return;
     if (!swarm || swarm.workers === 0) {
@@ -1302,7 +1334,7 @@
       added = true;
     }
     refreshGuides();
-    if (added) ensureSwarm();
+    if (added) { shuffleQueue(); ensureSwarm(); }
   }
 
   function beginObservation() {
