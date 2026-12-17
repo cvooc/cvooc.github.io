@@ -9,6 +9,7 @@
 - 📺 Blog: https://cvooc.com
 - 📦 BlogBackup: https://cvooc.github.io
 - ❤️ Github: https://github.com/cvooc
+- 𝕏  X: https://x.com/cxvooc
 - 🐧 QQ-QID: [cvooc](https://foo.run/s/qq)
 - 📧 Email: cvooc@qq.com / mail@cvooc.com
 - 💪 BodyFatProgress: https://foo.run/claw/bfp
